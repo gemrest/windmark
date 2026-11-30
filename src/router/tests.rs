@@ -441,3 +441,19 @@ fn equivalent_route_collisions_leave_registered_handlers_available() {
   assert!(router.routes.contains("/encoded%2fslash"));
   assert!(!router.routes.contains("/encoded/slash"));
 }
+
+#[test]
+fn bound_servers_can_be_spawned_onto_a_runtime() {
+  fn spawnable<F>(_: F)
+  where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+  {
+  }
+
+  // Binding first handles setup errors on the caller's task; the server's
+  // own future reports nothing, so it can move to any task.
+  if let Some(server) = None::<super::Server> {
+    spawnable(server.run());
+  }
+}
