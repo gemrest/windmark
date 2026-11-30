@@ -565,7 +565,7 @@ fn credentials_load_complete_chains_and_use_the_last_setter() {
   router.set_certificate_file(directory.join("chain.pem").to_str().unwrap());
   router.set_private_key_file(directory.join("key.pem").to_str().unwrap());
 
-  let acceptor = router.create_acceptor().unwrap();
+  let acceptor = router.tls.build_acceptor().unwrap();
 
   assert_eq!(acceptor.context().extra_chain_certs().len(), 1);
   router.set_certificate_file("missing-certificate.pem");
@@ -573,7 +573,7 @@ fn credentials_load_complete_chains_and_use_the_last_setter() {
   router.set_certificate(chain);
   router.set_private_key(key_pem);
 
-  let acceptor = router.create_acceptor().unwrap();
+  let acceptor = router.tls.build_acceptor().unwrap();
 
   assert_eq!(acceptor.context().extra_chain_certs().len(), 1);
   assert_eq!(
@@ -581,7 +581,7 @@ fn credentials_load_complete_chains_and_use_the_last_setter() {
     certificate.to_der().unwrap(),
   );
   router.set_certificate("");
-  assert!(router.create_acceptor().is_err());
+  assert!(router.tls.build_acceptor().is_err());
   std::fs::remove_dir_all(directory).unwrap();
 }
 

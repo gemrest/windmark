@@ -12,14 +12,13 @@ use crate::{
     TlsStream,
   },
 };
-use openssl::ssl::{self, SslAcceptor, SslMethod};
+use openssl::ssl::SslAcceptor;
 use std::{
   collections::HashSet,
   error::Error,
   fmt::Write,
   future::IntoFuture,
   sync::{Arc, Mutex},
-  time,
 };
 
 mod connections;
@@ -27,11 +26,13 @@ mod modules;
 mod request;
 mod routes;
 mod server;
+mod tls;
 
 pub use connections::ConnectionLimits;
 use modules::{HookPhase, ModuleRegistry};
 use routes::Routes;
 pub use server::Server;
+use tls::{PemSource, TlsConfiguration};
 
 const MAX_REQUEST_URI_BYTES: usize = 1024;
 
@@ -44,13 +45,9 @@ const MAX_REQUEST_URI_BYTES: usize = 1024;
 pub struct Router {
   routes:                 Routes,
   error_handler:          Arc<dyn ErrorResponse>,
-  private_key_file_name:  String,
-  private_key_content:    Option<String>,
-  certificate_file_name:  String,
-  certificate_content:    Option<String>,
+  tls:                    TlsConfiguration,
   headers:                Arc<Mutex<Vec<Arc<dyn Partial>>>>,
   footers:                Arc<Mutex<Vec<Arc<dyn Partial>>>>,
-  ssl_acceptor:           Option<Arc<SslAcceptor>>,
   pre_route_callback:     Arc<dyn PreRouteHook>,
   post_route_callback:    Arc<dyn PostRouteHook>,
   character_set:          String,
@@ -471,8 +468,7 @@ impl Router {
     &mut self,
     private_key_file_name: impl Into<String> + AsRef<str>,
   ) -> &mut Self {
-    self.private_key_file_name = private_key_file_name.into();
-    self.private_key_content = None;
+    self.tls.private_key = PemSource::File(private_key_file_name.into());
 
     self
   }
@@ -488,7 +484,7 @@ impl Router {
     &mut self,
     private_key_content: impl Into<String> + AsRef<str>,
   ) -> &mut Self {
-    self.private_key_content = Some(private_key_content.into());
+    self.tls.private_key = PemSource::Inline(private_key_content.into());
 
     self
   }
@@ -505,8 +501,7 @@ impl Router {
     &mut self,
     certificate_name: impl Into<String> + AsRef<str>,
   ) -> &mut Self {
-    self.certificate_file_name = certificate_name.into();
-    self.certificate_content = None;
+    self.tls.certificate_chain = PemSource::File(certificate_name.into());
 
     self
   }
@@ -522,7 +517,7 @@ impl Router {
     &mut self,
     certificate_content: impl Into<String> + AsRef<str>,
   ) -> &mut Self {
-    self.certificate_content = Some(certificate_content.into());
+    self.tls.certificate_chain = PemSource::Inline(certificate_content.into());
 
     self
   }
@@ -755,10 +750,7 @@ impl Router {
   ///
   /// This method panics if a partial registry lock has been poisoned.
   pub async fn bind(&self) -> Result<Server, Box<dyn Error>> {
-    let acceptor = match &self.ssl_acceptor {
-      Some(acceptor) => acceptor.clone(),
-      None => Arc::new(self.create_acceptor()?),
-    };
+    let acceptor = self.tls.acceptor()?;
     let listener =
       TcpListener::bind(format!("{}:{}", self.listener_address, self.port))
         .await?;
@@ -793,55 +785,6 @@ impl Router {
     })
   }
 
-  fn create_acceptor(&self) -> Result<SslAcceptor, Box<dyn Error>> {
-    let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
-
-    builder.set_min_proto_version(Some(ssl::SslVersion::TLS1_2))?;
-
-    if let Some(ref content) = self.certificate_content {
-      let mut certificates =
-        openssl::x509::X509::stack_from_pem(content.as_bytes())?.into_iter();
-      let leaf = certificates.next().ok_or_else(|| {
-        std::io::Error::new(
-          std::io::ErrorKind::InvalidInput,
-          "the certificate chain is empty",
-        )
-      })?;
-
-      builder.set_certificate(&leaf)?;
-
-      for certificate in certificates {
-        builder.add_extra_chain_cert(certificate)?;
-      }
-    } else {
-      builder.set_certificate_chain_file(&self.certificate_file_name)?;
-    }
-
-    if let Some(ref key_content) = self.private_key_content {
-      builder.set_private_key(
-        openssl::pkey::PKey::private_key_from_pem(key_content.as_bytes())?
-          .as_ref(),
-      )?;
-    } else {
-      builder.set_private_key_file(
-        &self.private_key_file_name,
-        ssl::SslFiletype::PEM,
-      )?;
-    }
-
-    builder.check_private_key()?;
-    builder.set_verify_callback(ssl::SslVerifyMode::PEER, |_, _| true);
-    builder.set_session_id_context(
-      time::SystemTime::now()
-        .duration_since(time::UNIX_EPOCH)?
-        .as_secs()
-        .to_string()
-        .as_bytes(),
-    )?;
-
-    Ok(builder.build())
-  }
-
   /// Use a custom `SslAcceptor` instead of building one from the credentials.
   ///
   /// # Examples
@@ -865,7 +808,7 @@ impl Router {
   /// });
   /// ```
   pub fn set_ssl_acceptor(&mut self, ssl_acceptor: SslAcceptor) -> &mut Self {
-    self.ssl_acceptor = Some(Arc::new(ssl_acceptor));
+    self.tls.custom_acceptor = Some(Arc::new(ssl_acceptor));
 
     self
   }
@@ -1258,11 +1201,9 @@ impl Default for Router {
           )
         }
       }),
-      private_key_file_name:  String::new(),
-      certificate_file_name:  String::new(),
+      tls:                    TlsConfiguration::default(),
       headers:                Arc::new(Mutex::new(vec![])),
       footers:                Arc::new(Mutex::new(vec![])),
-      ssl_acceptor:           None,
       pre_route_callback:     Arc::new((|_| {}) as fn(&HookContext)),
       post_route_callback:    Arc::new(
         (|_, _: &mut Response| {}) as fn(&HookContext, &mut Response),
@@ -1272,8 +1213,6 @@ impl Default for Router {
       port:                   1965,
       modules:                ModuleRegistry::default(),
       trailing_slash_options: HashSet::new(),
-      private_key_content:    None,
-      certificate_content:    None,
       listener_address:       "0.0.0.0".to_string(),
       connection_limits:      ConnectionLimits::default(),
     }
