@@ -66,6 +66,8 @@ impl TlsConfiguration {
     }
 
     builder.check_private_key()?;
+    // Gemini clients present self-signed certificates, so request one without
+    // verifying it; handlers identify clients by the certificate itself.
     builder.set_verify_callback(SslVerifyMode::PEER, |_, _| true);
     builder.set_session_id_context(
       time::SystemTime::now()

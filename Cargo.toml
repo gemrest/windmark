@@ -7,6 +7,7 @@ version = "0.10.1"
 authors = ["Fuwn <contact@fuwn.me>"]
 edition = "2021"
 rust-version = "1.95"
+# The architecture tests scan Rossweisse's sources, which this package omits.
 exclude = ["tests/architecture.rs"]
 description = "An elegant and highly performant async Gemini server framework"
 documentation = "https://docs.rs/windmark"

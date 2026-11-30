@@ -661,6 +661,8 @@ impl Router {
   /// ```
   pub fn toggle_options(&mut self, options: &[RouterOption]) -> &mut Self {
     for option in options {
+      // Router clones and running servers share module scheduling, so flip it
+      // atomically rather than reading and then writing it.
       if *option == RouterOption::AllowConcurrentModules {
         self.request_handler.modules.toggle_concurrent();
       } else {
