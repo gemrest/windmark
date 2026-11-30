@@ -115,3 +115,132 @@ fn local_and_continuous_integration_toolchains_agree() {
     );
   }
 }
+
+/// Map each name that `parent` re-exports from a sibling module to that
+/// sibling, so imports of `super::Name` count as imports of the sibling.
+fn parent_reexports(
+  parent: &str,
+  siblings: &[String],
+) -> Vec<(String, String)> {
+  let mut reexports = Vec::new();
+
+  for line in parent.lines() {
+    let Some(path) = line
+      .trim()
+      .trim_start_matches("pub ")
+      .strip_prefix("use ")
+      .and_then(|path| path.strip_suffix(';'))
+    else {
+      continue;
+    };
+    let Some((module, names)) = path.split_once("::") else {
+      continue;
+    };
+
+    if siblings.iter().any(|sibling| sibling == module) {
+      for name in names.trim_matches(['{', '}']).split(',') {
+        reexports.push((name.trim().to_owned(), module.to_owned()));
+      }
+    }
+  }
+
+  reexports
+}
+
+/// Return the sibling modules that `source` imports through `super::`.
+fn sibling_imports(
+  source: &str,
+  siblings: &[String],
+  reexports: &[(String, String)],
+) -> Vec<String> {
+  let mut imports = Vec::new();
+
+  for (start, _) in source.match_indices("use super::") {
+    let declaration =
+      &source[start..start + source[start..].find(';').unwrap()];
+
+    for sibling in siblings {
+      let qualified = format!("{sibling}::");
+      let imported = declaration.split(|character: char| {
+        !(character.is_alphanumeric() || character == '_' || character == ':')
+      });
+
+      if imported
+        .map(|path| path.trim_start_matches("super::"))
+        .any(|path| {
+          path.starts_with(&qualified)
+            || path == sibling
+            || reexports
+              .iter()
+              .any(|(name, module)| module == sibling && path == name)
+        })
+        && !imports.contains(sibling)
+      {
+        imports.push(sibling.clone());
+      }
+    }
+  }
+
+  imports
+}
+
+#[test]
+fn router_submodules_form_no_cycles() {
+  let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/router");
+  let modules: Vec<(String, String)> = fs::read_dir(&directory)
+    .unwrap()
+    .map(|entry| entry.unwrap().path())
+    .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+    .map(|path| {
+      (
+        path.file_stem().unwrap().to_string_lossy().into_owned(),
+        fs::read_to_string(&path).unwrap(),
+      )
+    })
+    .filter(|(name, _)| name != "tests")
+    .collect();
+  let names: Vec<String> =
+    modules.iter().map(|(name, _)| name.clone()).collect();
+  let parent = fs::read_to_string(directory.with_extension("rs")).unwrap();
+  let reexports = parent_reexports(&parent, &names);
+  let edges: Vec<(String, Vec<String>)> = modules
+    .iter()
+    .map(|(name, source)| {
+      (name.clone(), sibling_imports(source, &names, &reexports))
+    })
+    .collect();
+  let imports_of = |name: &str| {
+    edges
+      .iter()
+      .find(|(module, _)| module == name)
+      .map_or(&[][..], |(_, imports)| imports.as_slice())
+  };
+
+  for (start, _) in &edges {
+    let mut path = vec![start.clone()];
+    let mut pending = vec![(start.clone(), 0)];
+
+    while let Some((module, depth)) = pending.pop() {
+      path.truncate(depth);
+      path.push(module.clone());
+
+      for import in imports_of(&module) {
+        assert!(
+          import != start,
+          "router submodules import each other in a cycle: {} -> {start}",
+          path.join(" -> "),
+        );
+
+        if !path.contains(import) {
+          pending.push((import.clone(), depth + 1));
+        }
+      }
+    }
+  }
+
+  assert!(
+    imports_of("request_handler").contains(&"routes".to_owned())
+      && reexports.iter().any(|(name, _)| name == "ConnectionLimits"),
+    "the import scan no longer recognises sibling imports",
+  );
+}
