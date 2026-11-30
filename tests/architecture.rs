@@ -287,3 +287,43 @@ fn discarded_results_state_why() {
     }
   }
 }
+
+#[test]
+fn log_messages_never_include_request_data() {
+  for (path, source) in library_sources() {
+    if is_unit_test_module(&path) {
+      continue;
+    }
+
+    for level in ["error!(", "warn!(", "info!(", "debug!(", "trace!("] {
+      for (position, _) in source.match_indices(level) {
+        let line_start =
+          source[..position].rfind('\n').map_or(0, |start| start + 1);
+
+        if source[line_start..position].trim_start().starts_with("//") {
+          continue;
+        }
+
+        let arguments = &source[position..];
+        let invocation =
+          &arguments[..arguments.find(");").unwrap_or(arguments.len())];
+
+        for request_data in [
+          "url",
+          "peer",
+          "certificate",
+          "context",
+          "parameters",
+          "request",
+        ] {
+          assert!(
+            !invocation.contains(&format!("{{{request_data}"))
+              && !invocation.contains(&format!(", {request_data}")),
+            "{path} logs `{request_data}`; ADR-008 keeps request data out of \
+             library logs",
+          );
+        }
+      }
+    }
+  }
+}
