@@ -49,6 +49,17 @@ pub fn render_header(
   header
 }
 
+pub fn render_footer(
+  partials: &[Arc<dyn Partial>],
+  context: &RouteContext,
+) -> String {
+  partials
+    .iter()
+    .map(|partial| partial.call(context))
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
 pub fn serialize_response(
   content: Response,
   status_line: &str,
@@ -65,17 +76,6 @@ pub fn serialize_response(
   drop(content);
 
   response
-}
-
-pub fn render_footer(
-  partials: &[Arc<dyn Partial>],
-  context: &RouteContext,
-) -> String {
-  partials
-    .iter()
-    .map(|partial| partial.call(context))
-    .collect::<Vec<_>>()
-    .join("\n")
 }
 
 /// Build a protocol-valid response header from the handler's response.

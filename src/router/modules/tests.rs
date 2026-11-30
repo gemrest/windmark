@@ -97,7 +97,7 @@ fn shared_synchronous_modules_allow_overlapping_invocations() {
 fn module_scheduling_options_are_shared_across_router_clones() {
   let mut router = Router::new();
   let mut cloned = router.clone();
-  let enabled = || router.handler.modules.is_concurrent();
+  let enabled = || router.request_handler.modules.is_concurrent();
 
   assert!(!enabled());
   cloned.add_options(&[AllowConcurrentModules]);
@@ -107,7 +107,7 @@ fn module_scheduling_options_are_shared_across_router_clones() {
   cloned.toggle_options(&[AllowConcurrentModules]);
   assert!(enabled());
   router.remove_options(&[AllowConcurrentModules]);
-  assert!(!cloned.handler.modules.is_concurrent());
+  assert!(!cloned.request_handler.modules.is_concurrent());
 }
 
 #[test]
@@ -210,10 +210,13 @@ async fn attached_modules_record_their_type_names() {
   router.attach(Named);
   router.attach_async(Named).await;
 
-  let async_name = router.handler.modules.asynchronous.lock().await[0].name;
+  let async_name =
+    router.request_handler.modules.asynchronous.lock().await[0].name;
 
-  assert!(router.handler.modules.synchronous.lock().unwrap()[0]
-    .name
-    .ends_with("::Named"));
+  assert!(
+    router.request_handler.modules.synchronous.lock().unwrap()[0]
+      .name
+      .ends_with("::Named")
+  );
   assert!(async_name.ends_with("::Named"));
 }

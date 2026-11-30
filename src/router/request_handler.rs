@@ -14,8 +14,9 @@ use crate::{
 };
 use std::{error::Error, io::ErrorKind, sync::Arc};
 
-/// A request handler holds the settings that shape each response. A router
-/// edits its handler; binding a server takes a snapshot of it.
+/// A request handler holds everything a bound server captures from its router:
+/// routes, handlers, partials, callbacks, response defaults, modules, and
+/// connection limits. A router edits its handler; binding takes a snapshot.
 #[derive(Clone)]
 pub struct RequestHandler {
   pub routes:              Routes,
@@ -83,7 +84,7 @@ impl RequestHandler {
       let header = render_header(&self.headers.current(), &route_context);
       let footer = render_footer(&self.footers.current(), &route_context);
 
-      (route.value.call(route_context).await, header, footer)
+      (route.handler.call(route_context).await, header, footer)
     } else {
       let error_context = ErrorContext {
         peer_address,

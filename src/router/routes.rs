@@ -11,7 +11,7 @@ pub(super) struct Routes {
 }
 
 pub(super) struct MatchedRoute<'router> {
-  pub value:      &'router Arc<dyn RouteResponse>,
+  pub handler:    &'router Arc<dyn RouteResponse>,
   pub parameters: Parameters,
 }
 
@@ -58,6 +58,17 @@ impl Routes {
 
   pub const fn is_case_insensitive(&self) -> bool { self.folded.is_some() }
 
+  /// Return the pattern that mounted `handler`.
+  #[cfg(test)]
+  pub fn pattern_of(&self, handler: &Arc<dyn RouteResponse>) -> Option<&str> {
+    self
+      .registrations
+      .iter()
+      .find(|(_, registered)| Arc::ptr_eq(registered, handler))
+      .map(|(pattern, _)| pattern.as_str())
+  }
+
+  #[cfg(test)]
   pub fn contains(&self, path: &str) -> bool {
     let path = normalize_path(path, None);
 
@@ -67,26 +78,22 @@ impl Routes {
     )
   }
 
-  /// Match `request_path`, applying an enabled trailing-slash fix only when
-  /// the exact path has no route and the fixed path does.
+  /// Match `request_path`. On a miss, retry once with the enabled
+  /// trailing-slash fix, so an exact match always takes precedence.
   pub fn resolve(
     &self,
     request_path: &str,
   ) -> Result<MatchedRoute<'_>, matchit::MatchError> {
-    self.at(&self.lookup_path(request_path))
+    self.at(request_path).or_else(|error| {
+      self
+        .fixed_path(request_path)
+        .and_then(|fixed_path| self.at(&fixed_path).ok())
+        .ok_or(error)
+    })
   }
 
-  /// Return the path a request is matched against. An exact match always
-  /// takes precedence over a trailing-slash fix.
-  pub fn lookup_path<'path>(
-    &self,
-    request_path: &'path str,
-  ) -> Cow<'path, str> {
-    if self.contains(request_path) {
-      return Cow::Borrowed(request_path);
-    }
-
-    let fixed_path = if self.remove_extra_trailing_slash
+  fn fixed_path(&self, request_path: &str) -> Option<String> {
+    if self.remove_extra_trailing_slash
       && request_path.ends_with('/')
       && request_path != "/"
     {
@@ -95,11 +102,6 @@ impl Routes {
       Some(format!("{request_path}/"))
     } else {
       None
-    };
-
-    match fixed_path {
-      Some(fixed_path) if self.contains(&fixed_path) => Cow::Owned(fixed_path),
-      _ => Cow::Borrowed(request_path),
     }
   }
 
@@ -119,8 +121,8 @@ impl Routes {
     let matched = routes.at(&lookup)?;
 
     Ok(MatchedRoute {
-      value:      matched.value,
-      parameters: Parameters::from_lookup(
+      handler:    matched.value,
+      parameters: original_captures(
         &matched.params,
         &lookup,
         path,
@@ -128,6 +130,35 @@ impl Routes {
       ),
     })
   }
+}
+
+/// Copy each capture from the original request path rather than from the
+/// normalised lookup string, so captures keep their original spelling.
+/// `original_offsets` maps lookup positions to original ones; `None` means the
+/// two strings share positions.
+fn original_captures(
+  captures: &matchit::Params<'_, '_>,
+  lookup: &str,
+  original: &str,
+  original_offsets: Option<&[usize]>,
+) -> Parameters {
+  Parameters::from_pairs(
+    captures
+      .iter()
+      .map(|(name, value)| {
+        let lookup_start = value.as_ptr().addr() - lookup.as_ptr().addr();
+        let lookup_end = lookup_start + value.len();
+        let (start, end) = original_offsets.map_or(
+          (lookup_start, lookup_end),
+          |original_offsets| {
+            (original_offsets[lookup_start], original_offsets[lookup_end])
+          },
+        );
+
+        (name.to_owned(), original[start..end].to_owned())
+      })
+      .collect(),
+  )
 }
 
 /// Rewrite segments written in the `:name` and `*name` parameter syntax of

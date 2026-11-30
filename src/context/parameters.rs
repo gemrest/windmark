@@ -2,29 +2,8 @@
 pub struct Parameters(Vec<(String, String)>);
 
 impl Parameters {
-  pub(crate) fn from_lookup(
-    parameters: &matchit::Params<'_, '_>,
-    lookup: &str,
-    original: &str,
-    original_offsets: Option<&[usize]>,
-  ) -> Self {
-    Self(
-      parameters
-        .iter()
-        .map(|(name, value)| {
-          let lookup_start = value.as_ptr().addr() - lookup.as_ptr().addr();
-          let lookup_end = lookup_start + value.len();
-          let (start, end) = original_offsets.map_or(
-            (lookup_start, lookup_end),
-            |original_offsets| {
-              (original_offsets[lookup_start], original_offsets[lookup_end])
-            },
-          );
-
-          (name.to_owned(), original[start..end].to_owned())
-        })
-        .collect(),
-    )
+  pub(crate) const fn from_pairs(pairs: Vec<(String, String)>) -> Self {
+    Self(pairs)
   }
 
   #[must_use]

@@ -33,7 +33,7 @@ use tls::{PemSource, TlsConfiguration};
 /// percent-encoded. Other schemes remain available to proxy handlers.
 #[derive(Clone)]
 pub struct Router {
-  handler:          RequestHandler,
+  request_handler:  RequestHandler,
   tls:              TlsConfiguration,
   port:             u16,
   listener_address: String,
@@ -169,7 +169,7 @@ impl Router {
     }
 
     self
-      .handler
+      .request_handler
       .routes
       .insert(
         &route,
@@ -198,7 +198,7 @@ impl Router {
     R: IntoFuture<Output = Response> + Send + 'static,
     <R as IntoFuture>::IntoFuture: Send,
   {
-    self.handler.error_handler =
+    self.request_handler.error_handler =
       Arc::new(move |context| handler(context).into_future());
 
     self
@@ -216,7 +216,7 @@ impl Router {
   /// );
   /// ```
   pub fn add_header(&mut self, handler: impl Partial + 'static) -> &mut Self {
-    self.handler.headers.add(handler);
+    self.request_handler.headers.add(handler);
 
     self
   }
@@ -233,7 +233,7 @@ impl Router {
   /// );
   /// ```
   pub fn add_footer(&mut self, handler: impl Partial + 'static) -> &mut Self {
-    self.handler.footers.add(handler);
+    self.request_handler.footers.add(handler);
 
     self
   }
@@ -283,7 +283,7 @@ impl Router {
     &mut self,
     limits: ConnectionLimits,
   ) -> &mut Self {
-    self.handler.connection_limits = limits;
+    self.request_handler.connection_limits = limits;
 
     self
   }
@@ -327,7 +327,7 @@ impl Router {
     let listener =
       TcpListener::bind(format!("{}:{}", self.listener_address, self.port))
         .await?;
-    let handler = Arc::new(self.handler.snapshot());
+    let handler = Arc::new(self.request_handler.snapshot());
 
     Ok(Server {
       listener,
@@ -385,7 +385,7 @@ impl Router {
     &mut self,
     callback: impl PreRouteHook + 'static,
   ) -> &mut Self {
-    self.handler.pre_route_callback = Arc::new(callback);
+    self.request_handler.pre_route_callback = Arc::new(callback);
 
     self
   }
@@ -412,7 +412,7 @@ impl Router {
     &mut self,
     callback: impl PostRouteHook + 'static,
   ) -> &mut Self {
-    self.handler.post_route_callback = Arc::new(callback);
+    self.request_handler.post_route_callback = Arc::new(callback);
 
     self
   }
@@ -511,7 +511,7 @@ impl Router {
     mut module: impl AsyncModule + 'static,
   ) -> &mut Self {
     module.on_attach(self).await;
-    self.handler.modules.register_async(module).await;
+    self.request_handler.modules.register_async(module).await;
 
     self
   }
@@ -552,7 +552,7 @@ impl Router {
   /// `examples/stateful_module.rs` implements every hook.
   pub fn attach(&mut self, mut module: impl Module + 'static) -> &mut Self {
     module.on_attach(self);
-    self.handler.modules.register(module);
+    self.request_handler.modules.register(module);
 
     self
   }
@@ -575,7 +575,7 @@ impl Router {
     &mut self,
     character_set: impl Into<String> + AsRef<str>,
   ) -> &mut Self {
-    self.handler.character_set = character_set.into();
+    self.request_handler.character_set = character_set.into();
 
     self
   }
@@ -594,7 +594,7 @@ impl Router {
   /// ```
   pub fn set_languages<S>(&mut self, language: impl AsRef<[S]>) -> &mut Self
   where S: Into<String> + AsRef<str> {
-    self.handler.languages = language
+    self.request_handler.languages = language
       .as_ref()
       .iter()
       .map(AsRef::as_ref)
@@ -662,7 +662,7 @@ impl Router {
   pub fn toggle_options(&mut self, options: &[RouterOption]) -> &mut Self {
     for option in options {
       if *option == RouterOption::AllowConcurrentModules {
-        self.handler.modules.toggle_concurrent();
+        self.request_handler.modules.toggle_concurrent();
       } else {
         self.set_option(*option, !self.is_option_enabled(*option));
       }
@@ -696,13 +696,13 @@ impl Router {
   fn is_option_enabled(&self, option: RouterOption) -> bool {
     match option {
       RouterOption::AllowCaseInsensitiveLookup =>
-        self.handler.routes.is_case_insensitive(),
+        self.request_handler.routes.is_case_insensitive(),
       RouterOption::AllowConcurrentModules =>
-        self.handler.modules.is_concurrent(),
+        self.request_handler.modules.is_concurrent(),
       RouterOption::RemoveExtraTrailingSlash =>
-        self.handler.routes.remove_extra_trailing_slash,
+        self.request_handler.routes.remove_extra_trailing_slash,
       RouterOption::AddMissingTrailingSlash =>
-        self.handler.routes.add_missing_trailing_slash,
+        self.request_handler.routes.add_missing_trailing_slash,
     }
   }
 
@@ -710,18 +710,18 @@ impl Router {
     match option {
       RouterOption::AllowCaseInsensitiveLookup if enabled =>
         self
-          .handler
+          .request_handler
           .routes
           .enable_case_insensitive()
           .expect("routes conflict under case-insensitive matching"),
       RouterOption::AllowCaseInsensitiveLookup =>
-        self.handler.routes.disable_case_insensitive(),
+        self.request_handler.routes.disable_case_insensitive(),
       RouterOption::AllowConcurrentModules =>
-        self.handler.modules.set_concurrent(enabled),
+        self.request_handler.modules.set_concurrent(enabled),
       RouterOption::RemoveExtraTrailingSlash =>
-        self.handler.routes.remove_extra_trailing_slash = enabled,
+        self.request_handler.routes.remove_extra_trailing_slash = enabled,
       RouterOption::AddMissingTrailingSlash =>
-        self.handler.routes.add_missing_trailing_slash = enabled,
+        self.request_handler.routes.add_missing_trailing_slash = enabled,
     }
   }
 
@@ -747,7 +747,7 @@ impl Router {
 impl Default for Router {
   fn default() -> Self {
     Self {
-      handler:          RequestHandler::default(),
+      request_handler:  RequestHandler::default(),
       tls:              TlsConfiguration::default(),
       port:             1965,
       listener_address: "0.0.0.0".to_string(),

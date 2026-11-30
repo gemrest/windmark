@@ -11,11 +11,12 @@ use crate::{
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-fn resolve(
+/// Return the mounted pattern that `request_path` resolves to.
+fn matched_pattern(
   options: &[RouterOption],
   request_path: &str,
   patterns: &[&str],
-) -> String {
+) -> Option<String> {
   let mut router = Router::new();
 
   for pattern in patterns {
@@ -23,17 +24,28 @@ fn resolve(
   }
 
   router.add_options(options);
-  router.handler.routes.lookup_path(request_path).into_owned()
+
+  let route_table = &router.request_handler.routes;
+  let matched = route_table.resolve(request_path).ok()?;
+
+  route_table.pattern_of(matched.handler).map(str::to_owned)
 }
 
 #[test]
-fn lookup_paths_without_fixes_are_returned_unchanged() {
-  assert_eq!(resolve(&[], "/foo", &["/foo"]), "/foo");
-  assert_eq!(resolve(&[], "/missing", &["/foo"]), "/missing");
-  assert_eq!(resolve(&[], "/posts/42", &["/posts/{id}"]), "/posts/42");
+fn paths_without_fixes_match_only_their_own_routes() {
   assert_eq!(
-    resolve(&[AllowCaseInsensitiveLookup], "/FoO", &["/foo"]),
-    "/FoO"
+    matched_pattern(&[], "/foo", &["/foo"]).as_deref(),
+    Some("/foo")
+  );
+  assert_eq!(matched_pattern(&[], "/missing", &["/foo"]), None);
+  assert_eq!(
+    matched_pattern(&[], "/posts/42", &["/posts/{id}"]).as_deref(),
+    Some("/posts/{id}")
+  );
+  assert_eq!(
+    matched_pattern(&[AllowCaseInsensitiveLookup], "/FoO", &["/foo"])
+      .as_deref(),
+    Some("/foo")
   );
 }
 
@@ -41,43 +53,46 @@ fn lookup_paths_without_fixes_are_returned_unchanged() {
 fn trailing_slash_fixes_apply_only_when_their_target_route_exists() {
   let remove_extra_trailing_slash = [RemoveExtraTrailingSlash];
 
-  assert_eq!(
-    resolve(&remove_extra_trailing_slash, "/foo/", &["/foo"]),
-    "/foo"
-  );
-  assert_eq!(resolve(&remove_extra_trailing_slash, "/", &["/"]), "/");
-  assert_eq!(
-    resolve(&remove_extra_trailing_slash, "/foo/", &["/bar"]),
-    "/foo/"
-  );
-  assert_eq!(
-    resolve(&remove_extra_trailing_slash, "/foo/", &["/foo", "/foo/"]),
-    "/foo/"
-  );
-  assert_eq!(
-    resolve(&[AddMissingTrailingSlash], "/foo", &["/foo/"]),
-    "/foo/"
-  );
-  assert_eq!(
-    resolve(
+  for (options, request_path, patterns, expected) in [
+    (
+      &remove_extra_trailing_slash[..],
+      "/foo/",
+      &["/foo"][..],
+      Some("/foo"),
+    ),
+    (&remove_extra_trailing_slash, "/", &["/"], Some("/")),
+    (&remove_extra_trailing_slash, "/foo/", &["/bar"], None),
+    (
+      &remove_extra_trailing_slash,
+      "/foo/",
+      &["/foo", "/foo/"],
+      Some("/foo/"),
+    ),
+    (
+      &[AddMissingTrailingSlash],
+      "/foo",
+      &["/foo/"],
+      Some("/foo/"),
+    ),
+    (
       &[AllowCaseInsensitiveLookup, RemoveExtraTrailingSlash],
       "/Foo/",
       &["/foo"],
+      Some("/foo"),
     ),
-    "/Foo",
-  );
-}
-
-#[test]
-fn path_resolution_preserves_unicode() {
-  assert_eq!(
-    resolve(
+    (
       &[AllowCaseInsensitiveLookup, AddMissingTrailingSlash],
       "/Users/ÄLICE",
       &["/Users/ÄLICE/"],
+      Some("/Users/ÄLICE/"),
     ),
-    "/Users/ÄLICE/",
-  );
+  ] {
+    assert_eq!(
+      matched_pattern(options, request_path, patterns).as_deref(),
+      expected,
+      "{request_path} with {options:?}",
+    );
+  }
 }
 
 #[test]
@@ -90,7 +105,7 @@ fn case_insensitive_routes_preserve_parameter_names_and_values() {
   router.add_options(&[AllowCaseInsensitiveLookup]);
 
   let matched = router
-    .handler
+    .request_handler
     .routes
     .at("/uSeRs/ÄLICE/fIlEs/Photo%2FOne.PNG")
     .unwrap();
@@ -109,8 +124,12 @@ fn case_insensitive_routes_preserve_static_priority_and_inline_parameters() {
   router.mount("/Users/Me", |_| Response::success("profile"));
   router.mount("/Files/Prefix{Name}", |_| Response::success("file"));
 
-  let profile = router.handler.routes.at("/users/ME").unwrap();
-  let file = router.handler.routes.at("/FILES/prefixREPORT.PDF").unwrap();
+  let profile = router.request_handler.routes.at("/users/ME").unwrap();
+  let file = router
+    .request_handler
+    .routes
+    .at("/FILES/prefixREPORT.PDF")
+    .unwrap();
 
   assert!(profile.parameters.is_empty());
   assert_eq!(file.parameters.get("Name"), Some("REPORT.PDF"));
@@ -147,12 +166,12 @@ fn literal_colons_and_escaped_braces_mount_as_static_text() {
   router.add_options(&[AllowCaseInsensitiveLookup]);
 
   let matched = router
-    .handler
+    .request_handler
     .routes
     .at("/literal/{braces}/ÄLICE.gmi")
     .unwrap();
 
-  assert!(router.handler.routes.contains("/TIME/12:30"));
+  assert!(router.request_handler.routes.contains("/TIME/12:30"));
   assert_eq!(matched.parameters.get("Name"), Some("ÄLICE"));
 }
 
@@ -163,7 +182,7 @@ fn case_insensitive_routes_restore_repeated_values_from_their_own_positions() {
   router.mount("/Same/{First}/{Second}", |_| Response::success("pair"));
   router.add_options(&[AllowCaseInsensitiveLookup]);
 
-  let matched = router.handler.routes.at("/same/SAME/SaMe").unwrap();
+  let matched = router.request_handler.routes.at("/same/SAME/SaMe").unwrap();
 
   assert_eq!(matched.parameters.get("First"), Some("SAME"));
   assert_eq!(matched.parameters.get("Second"), Some("SaMe"));
@@ -174,20 +193,20 @@ fn case_insensitive_matching_can_be_disabled_reenabled_and_cloned() {
   let mut router = Router::new();
 
   router.mount("/Mixed/{Name}", |_| Response::success("mixed"));
-  assert!(!router.handler.routes.contains("/mixed/Alice"));
+  assert!(!router.request_handler.routes.contains("/mixed/Alice"));
   router.add_options(&[AllowCaseInsensitiveLookup]);
-  assert!(router.handler.routes.contains("/mixed/Alice"));
+  assert!(router.request_handler.routes.contains("/mixed/Alice"));
 
   let cloned = router.clone();
 
   router.toggle_options(&[AllowCaseInsensitiveLookup]);
-  assert!(!router.handler.routes.contains("/mixed/Alice"));
-  assert!(cloned.handler.routes.contains("/mixed/Alice"));
+  assert!(!router.request_handler.routes.contains("/mixed/Alice"));
+  assert!(cloned.request_handler.routes.contains("/mixed/Alice"));
   router.toggle_options(&[AllowCaseInsensitiveLookup]);
-  assert!(router.handler.routes.contains("/mixed/Alice"));
+  assert!(router.request_handler.routes.contains("/mixed/Alice"));
   router.remove_options(&[AllowCaseInsensitiveLookup]);
-  assert!(!router.handler.routes.contains("/mixed/Alice"));
-  assert!(router.handler.routes.contains("/Mixed/Alice"));
+  assert!(!router.request_handler.routes.contains("/mixed/Alice"));
+  assert!(router.request_handler.routes.contains("/Mixed/Alice"));
 }
 
 #[test]
@@ -225,9 +244,9 @@ fn enabling_case_insensitive_matching_rejects_existing_conflicts() {
 
   assert!(result.is_err());
   assert!(!router.is_option_enabled(AllowCaseInsensitiveLookup));
-  assert!(router.handler.routes.contains("/Foo"));
-  assert!(router.handler.routes.contains("/foo"));
-  assert!(!router.handler.routes.contains("/FOO"));
+  assert!(router.request_handler.routes.contains("/Foo"));
+  assert!(router.request_handler.routes.contains("/foo"));
+  assert!(!router.request_handler.routes.contains("/FOO"));
 }
 
 #[test]
@@ -243,12 +262,12 @@ fn mounting_case_conflicts_preserves_existing_routes() {
 
   assert!(result.is_err());
 
-  let matched = router.handler.routes.at("/USERS/Alice").unwrap();
+  let matched = router.request_handler.routes.at("/USERS/Alice").unwrap();
 
   assert_eq!(matched.parameters.get("Name"), Some("Alice"));
   assert_eq!(matched.parameters.get("Other"), None);
   router.mount("/Other", |_| Response::success("other"));
-  assert!(router.handler.routes.contains("/OTHER"));
+  assert!(router.request_handler.routes.contains("/OTHER"));
 }
 
 #[test]
@@ -258,10 +277,12 @@ fn trailing_slash_fixes_preserve_case_insensitive_parameters() {
   router.mount("/Users/{Name}/", |_| Response::success("user"));
   router.add_options(&[AllowCaseInsensitiveLookup, AddMissingTrailingSlash]);
 
-  let path = router.handler.routes.lookup_path("/uSeRs/Alice");
-  let matched = router.handler.routes.resolve("/uSeRs/Alice").unwrap();
+  let matched = router
+    .request_handler
+    .routes
+    .resolve("/uSeRs/Alice")
+    .unwrap();
 
-  assert_eq!(path, "/uSeRs/Alice/");
   assert_eq!(matched.parameters.get("Name"), Some("Alice"));
 }
 
@@ -391,7 +412,7 @@ fn percent_equivalent_routes_preserve_original_captures_and_reserved_escapes() {
     "/caf%c3%a9/%7euser/%41lice/Photo%2fone.PNG",
     "/caf%C3%A9/~user/%41lice/Photo%2fone.PNG",
   ] {
-    let matched = router.handler.routes.at(path).unwrap();
+    let matched = router.request_handler.routes.at(path).unwrap();
 
     assert_eq!(matched.parameters.get("Name"), Some("%41lice"));
     assert_eq!(matched.parameters.get("Rest"), Some("Photo%2fone.PNG"));
@@ -400,7 +421,7 @@ fn percent_equivalent_routes_preserve_original_captures_and_reserved_escapes() {
   router.add_options(&[AllowCaseInsensitiveLookup]);
 
   let matched = router
-    .handler
+    .request_handler
     .routes
     .at("/CAF%c3%a9/%7EUSER/%41LiCe/Ä%2fOne")
     .unwrap();
@@ -409,7 +430,7 @@ fn percent_equivalent_routes_preserve_original_captures_and_reserved_escapes() {
   assert_eq!(matched.parameters.get("Rest"), Some("Ä%2fOne"));
   router.remove_options(&[AllowCaseInsensitiveLookup]);
   assert!(router
-    .handler
+    .request_handler
     .routes
     .at("/CAF%C3%A9/~USER/Alice/file")
     .is_err());
@@ -426,10 +447,10 @@ fn equivalent_route_collisions_leave_registered_handlers_available() {
   }));
 
   assert!(collision.is_err());
-  assert!(router.handler.routes.contains("/%7Euser"));
+  assert!(router.request_handler.routes.contains("/%7Euser"));
   router.mount("/encoded%2Fslash", |_| Response::success("encoded"));
-  assert!(router.handler.routes.contains("/encoded%2fslash"));
-  assert!(!router.handler.routes.contains("/encoded/slash"));
+  assert!(router.request_handler.routes.contains("/encoded%2fslash"));
+  assert!(!router.request_handler.routes.contains("/encoded/slash"));
 }
 
 #[test]

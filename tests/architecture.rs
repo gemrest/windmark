@@ -171,7 +171,6 @@ fn discarded_results_state_why() {
 
     for (index, line) in lines.iter().enumerate() {
       let statement = line.trim_start();
-
       let discards = statement.starts_with("let _ =")
         || (statement.starts_with("_ =") && !statement.starts_with("_ =>"));
 
@@ -193,9 +192,7 @@ fn discarded_results_state_why() {
 #[test]
 fn the_route_matcher_stays_an_implementation_detail() {
   for (path, source) in non_test_library_sources() {
-    if ["src/router/routes.rs", "src/context/parameters.rs"]
-      .contains(&path.as_str())
-    {
+    if path == "src/router/routes.rs" {
       continue;
     }
 
