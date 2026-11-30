@@ -1,4 +1,4 @@
-use super::RequestHandler;
+use super::request_handler::RequestHandler;
 use crate::runtime::{self, with_timeout, TcpListener, TcpStream, TlsStream};
 use futures_util::{
   future::{AbortHandle, Abortable, BoxFuture},

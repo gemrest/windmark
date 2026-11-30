@@ -1,5 +1,9 @@
-use crate::{context::Parameters, handler::RouteResponse};
-use std::{borrow::Cow, sync::Arc};
+use crate::{
+  context::Parameters,
+  handler::RouteResponse,
+  router_option::RouterOption,
+};
+use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
 #[derive(Clone, Default)]
 pub(super) struct Routes {
@@ -90,6 +94,45 @@ impl Routes {
       ),
     })
   }
+}
+
+/// Resolve which path an incoming request should be matched against, applying
+/// the configured path-fixing `options`.
+///
+/// `route_exists` probes whether a candidate path resolves to a mounted route,
+/// letting the trailing-slash fixes fall back gracefully when their target
+/// route is absent. An exact match always takes precedence over any fix.
+pub(super) fn resolve_lookup_path(
+  options: &HashSet<RouterOption>,
+  request_path: &str,
+  route_exists: impl Fn(&str) -> bool,
+) -> String {
+  let path = request_path.to_owned();
+
+  if route_exists(&path) {
+    return path;
+  }
+
+  if options.contains(&RouterOption::RemoveExtraTrailingSlash)
+    && path.ends_with('/')
+    && path != "/"
+  {
+    let trimmed = path.trim_end_matches('/');
+
+    if route_exists(trimmed) {
+      return trimmed.to_string();
+    }
+  } else if options.contains(&RouterOption::AddMissingTrailingSlash)
+    && !path.ends_with('/')
+  {
+    let path_with_slash = format!("{path}/");
+
+    if route_exists(&path_with_slash) {
+      return path_with_slash;
+    }
+  }
+
+  path
 }
 
 /// Rewrite segments written in the `:name` and `*name` parameter syntax of

@@ -4,19 +4,12 @@ use crate::{
   module::{AsyncModule, Module},
   response::Response,
   router_option::RouterOption,
-  runtime::{
-    with_timeout,
-    AsyncReadExt,
-    AsyncWriteExt,
-    TcpListener,
-    TlsStream,
-  },
+  runtime::TcpListener,
 };
 use openssl::ssl::SslAcceptor;
 use std::{
   collections::HashSet,
   error::Error,
-  fmt::Write,
   future::IntoFuture,
   sync::{Arc, Mutex},
 };
@@ -24,17 +17,18 @@ use std::{
 mod connections;
 mod modules;
 mod request;
+mod request_handler;
+mod response_encoding;
 mod routes;
 mod server;
 mod tls;
 
 pub use connections::ConnectionLimits;
-use modules::{HookPhase, ModuleRegistry};
+use modules::ModuleRegistry;
+use request_handler::RequestHandler;
 use routes::Routes;
 pub use server::Server;
 use tls::{PemSource, TlsConfiguration};
-
-const MAX_REQUEST_URI_BYTES: usize = 1024;
 
 /// A router dispatches requests through its handlers, partials, and modules.
 ///
@@ -57,393 +51,6 @@ pub struct Router {
   trailing_slash_options: HashSet<RouterOption>,
   listener_address:       String,
   connection_limits:      ConnectionLimits,
-}
-
-struct RequestHandler {
-  routes:                 Routes,
-  error_handler:          Arc<dyn ErrorResponse>,
-  headers:                Arc<[Arc<dyn Partial>]>,
-  footers:                Arc<[Arc<dyn Partial>]>,
-  pre_route_callback:     Arc<dyn PreRouteHook>,
-  post_route_callback:    Arc<dyn PostRouteHook>,
-  character_set:          String,
-  languages_joined:       String,
-  modules:                ModuleRegistry,
-  trailing_slash_options: HashSet<RouterOption>,
-  connection_limits:      ConnectionLimits,
-}
-
-impl RequestHandler {
-  #[allow(clippy::too_many_lines)]
-  async fn handle(&self, stream: &mut TlsStream) -> Result<(), Box<dyn Error>> {
-    let mut buffer = [0u8; MAX_REQUEST_URI_BYTES];
-    let mut footer = String::new();
-    let mut header = String::new();
-    let mut request = Vec::new();
-    let request = with_timeout(self.connection_limits.request_timeout, async {
-      let url = loop {
-        let size = match stream.read(&mut buffer).await {
-          Ok(0) => return Ok(None),
-          Err(error) => return Err(error),
-          Ok(size) => size,
-        };
-
-        request.extend_from_slice(&buffer[..size]);
-
-        let request_end = request.windows(2).position(|pair| pair == b"\r\n");
-        let uri_length = request_end.unwrap_or_else(|| {
-          request.len() - usize::from(request.last() == Some(&b'\r'))
-        });
-
-        if uri_length > MAX_REQUEST_URI_BYTES {
-          return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "request URI exceeds 1024 bytes",
-          ));
-        }
-
-        if let Some(position) = request_end {
-          let request =
-            std::str::from_utf8(&request[..position]).map_err(|error| {
-              std::io::Error::new(std::io::ErrorKind::InvalidData, error)
-            })?;
-
-          break request::parse_uri(request).map_err(|error| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, error)
-          })?;
-        }
-      };
-
-      Ok(Some(url))
-    })
-    .await?;
-    let mut url = match request {
-      Ok(Some(url)) => url,
-      Ok(None) => return Ok(()),
-      Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-        let response = format!(
-          "59 The server (Windmark) received a bad request: {error}\r\n"
-        );
-
-        with_timeout(
-          self.connection_limits.write_timeout,
-          stream.write_all(response.as_bytes()),
-        )
-        .await??;
-
-        return Ok(());
-      }
-      Err(error) => return Err(error.into()),
-    };
-
-    if url.path().is_empty() {
-      url.set_path("/");
-    }
-
-    let route_path = resolve_lookup_path(
-      &self.trailing_slash_options,
-      url.path(),
-      |candidate| self.routes.contains(candidate),
-    );
-    let route = self.routes.at(&route_path);
-    let peer_certificate = stream.ssl().peer_certificate();
-    let hook_context = HookContext {
-      peer_address: stream.get_ref().peer_addr().ok(),
-      url:          url.clone(),
-      parameters:   route.as_ref().ok().map(|route| route.parameters.clone()),
-      certificate:  peer_certificate.clone(),
-    };
-
-    self.modules.run(&hook_context, HookPhase::PreRoute).await;
-    self.pre_route_callback.call(&hook_context);
-
-    let mut content = if let Ok(ref route) = route {
-      let route_context = RouteContext {
-        peer_address: stream.get_ref().peer_addr().ok(),
-        url,
-        parameters: route.parameters.clone(),
-        certificate: peer_certificate,
-      };
-
-      for partial_header in self.headers.iter() {
-        writeln!(&mut header, "{}", partial_header.call(&route_context))
-          .expect("failed to write header");
-      }
-
-      footer = render_footer(&self.footers, &route_context);
-
-      route.value.call(route_context).await
-    } else {
-      self
-        .error_handler
-        .call(ErrorContext::new(
-          stream.get_ref().peer_addr(),
-          url,
-          peer_certificate,
-        ))
-        .await
-    };
-
-    self.modules.run(&hook_context, HookPhase::PostRoute).await;
-    self.post_route_callback.call(&hook_context, &mut content);
-
-    let status_line = match status_line(
-      &content,
-      &self.character_set,
-      &self.languages_joined,
-    ) {
-      Ok(line) => line,
-      Err(error) => {
-        error!("response encoding error: {error}");
-
-        content = Response::temporary_failure(
-          "The server could not encode the response",
-        );
-
-        "40 The server could not encode the response".to_owned()
-      }
-    };
-    let response = serialize_response(content, &status_line, &header, &footer);
-
-    with_timeout(
-      self.connection_limits.write_timeout,
-      stream.write_all(&response),
-    )
-    .await??;
-
-    Ok(())
-  }
-}
-
-fn serialize_response(
-  content: Response,
-  status_line: &str,
-  header: &str,
-  footer: &str,
-) -> Vec<u8> {
-  let mut response = Vec::with_capacity(
-    status_line.len() + content.body_capacity(header, footer) + 2,
-  );
-
-  response.extend_from_slice(status_line.as_bytes());
-  response.extend_from_slice(b"\r\n");
-  content.append_body(&mut response, header, footer);
-  drop(content);
-
-  response
-}
-
-fn render_footer(
-  partials: &[Arc<dyn Partial>],
-  context: &RouteContext,
-) -> String {
-  partials
-    .iter()
-    .map(|partial| partial.call(context))
-    .collect::<Vec<_>>()
-    .join("\n")
-}
-
-/// Build a protocol-valid response header from the handler's response.
-fn status_line(
-  content: &Response,
-  default_character_set: &str,
-  default_languages: &str,
-) -> Result<String, &'static str> {
-  let status = content.status();
-
-  if matches!(status, 20..=22) {
-    let metadata =
-      response_metadata(content, default_character_set, default_languages)?;
-
-    return Ok(format!("20 {metadata}"));
-  }
-
-  if !matches!(status, 10 | 11 | 30 | 31 | 40..=44 | 50..=53 | 59..=62) {
-    return Err("undefined response status");
-  }
-
-  let metadata = content
-    .content()
-    .unwrap_or_default()
-    .lines()
-    .next()
-    .unwrap_or_default();
-
-  if metadata.chars().any(char::is_control) {
-    return Err("response metadata contains a control character");
-  }
-
-  if matches!(status, 10 | 11 | 30 | 31) && metadata.is_empty() {
-    return Err("input prompts and redirect targets must not be empty");
-  }
-
-  if matches!(status, 30 | 31) && !request::valid_uri_reference(metadata) {
-    return Err("invalid redirect URI reference");
-  }
-
-  if metadata.is_empty() {
-    Ok(status.to_string())
-  } else {
-    Ok(format!("{status} {metadata}"))
-  }
-}
-
-fn response_metadata(
-  content: &Response,
-  default_character_set: &str,
-  default_languages: &str,
-) -> Result<String, &'static str> {
-  let text_payload = content.status() == 20;
-  let media_type = content.mime().unwrap_or(if text_payload {
-    "text/gemini"
-  } else {
-    "application/octet-stream"
-  });
-
-  if !media_type.is_ascii() || media_type.chars().any(char::is_control) {
-    return Err("invalid response media type or parameters");
-  }
-
-  let media_type = media_type
-    .parse::<mime::Mime>()
-    .map_err(|_| "invalid response media type or parameters")?;
-
-  if media_type.type_() == mime::STAR || media_type.subtype() == mime::STAR {
-    return Err("response media type must not contain a wildcard");
-  }
-
-  let mut parameters = Vec::<(String, String)>::new();
-
-  for (name, value) in media_type.params() {
-    if parameters
-      .iter()
-      .any(|(existing, _)| name == existing.as_str())
-    {
-      return Err("duplicate response media type parameter");
-    }
-
-    let mut decoded = String::new();
-    let mut characters = value.as_str().chars();
-
-    while let Some(character) = characters.next() {
-      decoded.push(if character == '\\' {
-        characters
-          .next()
-          .ok_or("invalid quoted media type parameter")?
-      } else {
-        character
-      });
-    }
-
-    parameters.push((name.as_str().to_ascii_lowercase(), decoded));
-  }
-
-  let language_override =
-    content.languages().map(|languages| languages.join(","));
-
-  for (name, explicit, fallback) in [
-    ("charset", content.character_set(), default_character_set),
-    ("lang", language_override.as_deref(), default_languages),
-  ] {
-    let existing = parameters
-      .iter()
-      .position(|(parameter, _)| parameter == name);
-
-    if let Some(value) = explicit
-      .or_else(|| (text_payload && existing.is_none()).then_some(fallback))
-    {
-      if let Some(position) = existing {
-        parameters.remove(position);
-      }
-
-      if name != "lang" || !value.is_empty() {
-        parameters.push((name.to_owned(), value.to_owned()));
-      }
-    }
-  }
-
-  let mut metadata = media_type.essence_str().to_owned();
-
-  for (name, value) in parameters {
-    if !value.is_ascii() || value.chars().any(char::is_control) {
-      return Err("invalid response media type parameter");
-    }
-
-    if text_payload && name == "charset" && !value.eq_ignore_ascii_case("utf-8")
-    {
-      return Err("string responses require the UTF-8 character set");
-    }
-
-    if media_type.essence_str() == "text/gemini"
-      && name == "lang"
-      && value
-        .split(',')
-        .any(|language| language_tags::LanguageTag::parse(language).is_err())
-    {
-      return Err("invalid response language tag");
-    }
-
-    write!(&mut metadata, "; {name}={}", mime_parameter(&value))
-      .expect("writing to a string cannot fail");
-  }
-
-  metadata
-    .parse::<mime::Mime>()
-    .map_err(|_| "invalid response media type or parameters")?;
-
-  Ok(metadata)
-}
-
-fn mime_parameter(value: &str) -> String {
-  if !value.is_empty()
-    && value.bytes().all(|byte| {
-      byte.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?=".contains(&byte)
-    })
-  {
-    value.to_owned()
-  } else {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('\"', "\\\""))
-  }
-}
-
-/// Resolve which path an incoming request should be matched against, applying
-/// the configured path-fixing `options`.
-///
-/// `route_exists` probes whether a candidate path resolves to a mounted route,
-/// letting the trailing-slash fixes fall back gracefully when their target
-/// route is absent. An exact match always takes precedence over any fix.
-fn resolve_lookup_path(
-  options: &HashSet<RouterOption>,
-  request_path: &str,
-  route_exists: impl Fn(&str) -> bool,
-) -> String {
-  let path = request_path.to_owned();
-
-  if route_exists(&path) {
-    return path;
-  }
-
-  if options.contains(&RouterOption::RemoveExtraTrailingSlash)
-    && path.ends_with('/')
-    && path != "/"
-  {
-    let trimmed = path.trim_end_matches('/');
-
-    if route_exists(trimmed) {
-      return trimmed.to_string();
-    }
-  } else if options.contains(&RouterOption::AddMissingTrailingSlash)
-    && !path.ends_with('/')
-  {
-    let path_with_slash = format!("{path}/");
-
-    if route_exists(&path_with_slash) {
-      return path_with_slash;
-    }
-  }
-
-  path
 }
 
 impl Router {
@@ -754,29 +361,7 @@ impl Router {
     let listener =
       TcpListener::bind(format!("{}:{}", self.listener_address, self.port))
         .await?;
-    let handler = Arc::new(RequestHandler {
-      routes:                 self.routes.clone(),
-      error_handler:          self.error_handler.clone(),
-      headers:                self
-        .headers
-        .lock()
-        .expect("headers lock poisoned")
-        .clone()
-        .into(),
-      footers:                self
-        .footers
-        .lock()
-        .expect("footers lock poisoned")
-        .clone()
-        .into(),
-      pre_route_callback:     self.pre_route_callback.clone(),
-      post_route_callback:    self.post_route_callback.clone(),
-      character_set:          self.character_set.clone(),
-      languages_joined:       self.languages.join(","),
-      modules:                self.modules.clone(),
-      trailing_slash_options: self.trailing_slash_options.clone(),
-      connection_limits:      self.connection_limits,
-    });
+    let handler = Arc::new(RequestHandler::snapshot(self));
 
     Ok(Server {
       listener,

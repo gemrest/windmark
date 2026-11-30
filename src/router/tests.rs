@@ -1,9 +1,7 @@
 use super::{
-  render_footer,
   request::parse_uri,
-  resolve_lookup_path,
-  serialize_response,
-  status_line,
+  response_encoding::{render_footer, serialize_response, status_line},
+  routes::resolve_lookup_path,
   Router,
 };
 use crate::{
