@@ -158,18 +158,16 @@ fn original_captures(
   original: &str,
   original_position: impl Fn(usize) -> usize,
 ) -> Parameters {
-  Parameters::from_pairs(
-    captures
-      .iter()
-      .map(|(name, value)| {
-        let lookup_start = value.as_ptr().addr() - lookup.as_ptr().addr();
-        let start = original_position(lookup_start);
-        let end = original_position(lookup_start + value.len());
+  captures
+    .iter()
+    .map(|(name, value)| {
+      let lookup_start = value.as_ptr().addr() - lookup.as_ptr().addr();
+      let start = original_position(lookup_start);
+      let end = original_position(lookup_start + value.len());
 
-        (name.to_owned(), original[start..end].to_owned())
-      })
-      .collect(),
-  )
+      (name, &original[start..end])
+    })
+    .collect()
 }
 
 /// Rewrite segments written in the `:name` and `*name` parameter syntax of
