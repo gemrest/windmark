@@ -89,13 +89,13 @@ pub async fn shutdown(stream: &mut TlsStream) -> io::Result<()> {
 /// installed.
 pub async fn interrupt() {
   #[cfg(feature = "tokio")]
-  if let Err(error) = tokio::signal::ctrl_c().await {
-    log::error!(
-      "cannot listen for interrupts, so the server runs until the process \
-       terminates: {error}"
-    );
-  } else {
-    return;
+  match tokio::signal::ctrl_c().await {
+    Ok(()) => return,
+    Err(error) =>
+      log::error!(
+        "cannot listen for interrupts, so the server runs until the process \
+         terminates: {error}"
+      ),
   }
 
   std::future::pending::<()>().await;

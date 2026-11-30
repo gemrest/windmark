@@ -27,8 +27,9 @@ impl Server {
   }
 
   /// Serve requests until an interrupt arrives under Tokio, then drain
-  /// connections for the configured period. Under `async-std`, serve until
-  /// the process terminates; use `run_until` for controlled shutdown.
+  /// connections for the configured period. Under `async-std`, or when Tokio
+  /// cannot install the interrupt handler, serve until the process
+  /// terminates. Use `run_until` for controlled shutdown.
   pub async fn run(self) { self.run_until(runtime::interrupt()).await; }
 
   /// Serve requests until `shutdown` completes, then drain connections for
