@@ -244,3 +244,46 @@ fn router_submodules_form_no_cycles() {
     "the import scan no longer recognises sibling imports",
   );
 }
+
+#[test]
+fn blocking_locks_recover_from_poisoning() {
+  for (path, source) in library_sources() {
+    if is_unit_test_module(&path) {
+      continue;
+    }
+
+    for acquisition in [".lock()", ".read()", ".write()"] {
+      for (position, _) in source.match_indices(acquisition) {
+        let continuation = source[position + acquisition.len()..].trim_start();
+
+        assert!(
+          continuation.starts_with(".await")
+            || continuation
+              .starts_with(".unwrap_or_else(PoisonError::into_inner)"),
+          "{path} acquires a lock without the crate's poisoning policy: \
+           recover with `PoisonError::into_inner`",
+        );
+      }
+    }
+  }
+}
+
+#[test]
+fn discarded_results_state_why() {
+  for (path, source) in library_sources() {
+    let lines: Vec<&str> = source.lines().collect();
+
+    for (index, line) in lines.iter().enumerate() {
+      if line.trim_start().starts_with("let _ =") {
+        let previous =
+          index.checked_sub(1).map_or("", |previous| lines[previous]);
+
+        assert!(
+          previous.trim_start().starts_with("//"),
+          "{path}:{} discards a result without a comment saying why",
+          index + 1,
+        );
+      }
+    }
+  }
+}

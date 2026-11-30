@@ -11,6 +11,7 @@ use std::{
     atomic::{AtomicBool, Ordering},
     Arc,
     Mutex,
+    MutexGuard,
     PoisonError,
     RwLock,
   },
@@ -52,18 +53,11 @@ struct Scheduling {
 }
 
 impl ModuleRegistry {
-  /// # Panics
-  ///
-  /// This method panics if the module list lock has been poisoned.
   pub fn register(&self, module: impl Module + 'static) {
     let entry: SharedModule =
       ModuleEntry::new(std::any::type_name_of_val(&module), Box::new(module));
 
-    self
-      .synchronous
-      .lock()
-      .expect("modules lock poisoned")
-      .push(entry);
+    self.synchronous_modules().push(entry);
   }
 
   pub async fn register_async(&self, module: impl AsyncModule + 'static) {
@@ -127,12 +121,18 @@ impl ModuleRegistry {
     }
   }
 
+  /// The list lock is never held while hooks run, so even a poisoned lock
+  /// guards a complete list.
+  fn synchronous_modules(&self) -> MutexGuard<'_, Vec<SharedModule>> {
+    self
+      .synchronous
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+  }
+
   fn run_synchronous(&self, context: &HookContext, phase: HookPhase) {
     let invoke = || {
-      let Ok(modules) = self.synchronous.lock().map(|modules| modules.clone())
-      else {
-        return;
-      };
+      let modules = self.synchronous_modules().clone();
 
       for module in modules.iter().filter(|module| !module.is_poisoned()) {
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {

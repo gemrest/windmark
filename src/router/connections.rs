@@ -67,6 +67,7 @@ fn spawn_connection(
     }
   };
   let connection = async move {
+    // An abort is the requested cancellation, so it needs no report.
     let _ = Abortable::new(connection, registration).await;
   };
   let task = runtime::spawn(connection);
@@ -142,5 +143,7 @@ pub(super) async fn serve(
   drop(listener);
 
   let drain = async { while connections.next().await.is_some() {} };
+
+  // An elapsed drain is expected: dropping `connections` cancels the rest.
   let _ = with_timeout(Some(limits.drain_timeout), drain).await;
 }

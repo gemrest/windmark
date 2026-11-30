@@ -7,16 +7,12 @@ use crate::{
   runtime::TcpListener,
 };
 use openssl::ssl::SslAcceptor;
-use std::{
-  collections::HashSet,
-  error::Error,
-  future::IntoFuture,
-  sync::{Arc, Mutex},
-};
+use std::{collections::HashSet, error::Error, future::IntoFuture, sync::Arc};
 
 mod connection_limits;
 mod connections;
 mod modules;
+mod partials;
 mod request;
 mod request_handler;
 mod response_encoding;
@@ -26,6 +22,7 @@ mod tls;
 
 pub use connection_limits::ConnectionLimits;
 use modules::ModuleRegistry;
+use partials::PartialRegistry;
 use request_handler::RequestHandler;
 use routes::Routes;
 pub use server::Server;
@@ -41,8 +38,8 @@ pub struct Router {
   routes:                 Routes,
   error_handler:          Arc<dyn ErrorResponse>,
   tls:                    TlsConfiguration,
-  headers:                Arc<Mutex<Vec<Arc<dyn Partial>>>>,
-  footers:                Arc<Mutex<Vec<Arc<dyn Partial>>>>,
+  headers:                PartialRegistry,
+  footers:                PartialRegistry,
   pre_route_callback:     Arc<dyn PreRouteHook>,
   post_route_callback:    Arc<dyn PostRouteHook>,
   character_set:          String,
@@ -220,10 +217,6 @@ impl Router {
 
   /// Add a header for the `Router` which should be displayed on every route.
   ///
-  /// # Panics
-  ///
-  /// May panic if the header cannot be added.
-  ///
   /// # Examples
   ///
   /// ```rust
@@ -234,17 +227,12 @@ impl Router {
   /// );
   /// ```
   pub fn add_header(&mut self, handler: impl Partial + 'static) -> &mut Self {
-    (*self.headers.lock().expect("headers lock poisoned"))
-      .push(Arc::new(handler));
+    self.headers.add(handler);
 
     self
   }
 
   /// Add a footer for the `Router` which should be displayed on every route.
-  ///
-  /// # Panics
-  ///
-  /// This method panics if the footer registry lock has been poisoned.
   ///
   /// # Examples
   ///
@@ -256,8 +244,7 @@ impl Router {
   /// );
   /// ```
   pub fn add_footer(&mut self, handler: impl Partial + 'static) -> &mut Self {
-    (*self.footers.lock().expect("footers lock poisoned"))
-      .push(Arc::new(handler));
+    self.footers.add(handler);
 
     self
   }
@@ -276,10 +263,6 @@ impl Router {
   /// ```rust
   /// windmark::router::Router::new().run(); 
   /// ```
-  ///
-  /// # Panics
-  ///
-  /// This method panics if a partial registry lock has been poisoned.
   ///
   /// # Errors
   ///
@@ -323,10 +306,6 @@ impl Router {
   ///
   /// This method returns an error if TLS configuration or listener binding
   /// fails.
-  ///
-  /// # Panics
-  ///
-  /// This method panics if a partial registry lock has been poisoned.
   pub async fn run_until(
     &mut self,
     shutdown: impl std::future::Future<Output = ()>,
@@ -353,10 +332,6 @@ impl Router {
   ///
   /// This method returns an error if TLS configuration or listener binding
   /// fails.
-  ///
-  /// # Panics
-  ///
-  /// This method panics if a partial registry lock has been poisoned.
   pub async fn bind(&self) -> Result<Server, Box<dyn Error>> {
     let acceptor = self.tls.acceptor()?;
     let listener =
@@ -788,8 +763,8 @@ impl Default for Router {
         }
       }),
       tls:                    TlsConfiguration::default(),
-      headers:                Arc::new(Mutex::new(vec![])),
-      footers:                Arc::new(Mutex::new(vec![])),
+      headers:                PartialRegistry::default(),
+      footers:                PartialRegistry::default(),
       pre_route_callback:     Arc::new((|_| {}) as fn(&HookContext)),
       post_route_callback:    Arc::new(
         (|_, _: &mut Response| {}) as fn(&HookContext, &mut Response),

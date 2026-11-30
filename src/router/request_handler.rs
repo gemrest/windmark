@@ -33,26 +33,12 @@ pub struct RequestHandler {
 impl RequestHandler {
   /// Capture `router`'s configuration. Module registrations stay shared with
   /// the router.
-  ///
-  /// # Panics
-  ///
-  /// This function panics if a partial registry lock has been poisoned.
   pub fn snapshot(router: &Router) -> Self {
     Self {
       routes:                 router.routes.clone(),
       error_handler:          router.error_handler.clone(),
-      headers:                router
-        .headers
-        .lock()
-        .expect("headers lock poisoned")
-        .clone()
-        .into(),
-      footers:                router
-        .footers
-        .lock()
-        .expect("footers lock poisoned")
-        .clone()
-        .into(),
+      headers:                router.headers.snapshot(),
+      footers:                router.footers.snapshot(),
       pre_route_callback:     router.pre_route_callback.clone(),
       post_route_callback:    router.post_route_callback.clone(),
       character_set:          router.character_set.clone(),
