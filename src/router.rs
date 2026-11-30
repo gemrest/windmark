@@ -6,80 +6,34 @@ use crate::{
   router_option::RouterOption,
   runtime::{
     with_timeout,
-    AsyncMutex,
     AsyncReadExt,
-    AsyncRwLock,
     AsyncWriteExt,
     TcpListener,
     TlsStream,
   },
 };
-use futures_util::FutureExt;
 use openssl::ssl::{self, SslAcceptor, SslMethod};
 use std::{
   collections::HashSet,
   error::Error,
   fmt::Write,
   future::IntoFuture,
-  sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-    Mutex,
-    RwLock,
-  },
+  sync::{Arc, Mutex},
   time,
 };
 
 mod connections;
+mod modules;
 mod request;
 mod routes;
 mod server;
 
 pub use connections::ConnectionLimits;
+use modules::{HookPhase, ModuleRegistry};
 use routes::Routes;
 pub use server::Server;
 
 const MAX_REQUEST_URI_BYTES: usize = 1024;
-
-struct ModuleEntry<M: ?Sized> {
-  name:     &'static str,
-  module:   Box<M>,
-  poisoned: AtomicBool,
-}
-
-impl<M: ?Sized> ModuleEntry<M> {
-  fn new(name: &'static str, module: Box<M>) -> Arc<Self> {
-    Arc::new(Self {
-      name,
-      module,
-      poisoned: AtomicBool::new(false),
-    })
-  }
-
-  fn poison(&self) {
-    self.poisoned.store(true, Ordering::Release);
-    warn!(
-      "module `{}` panicked in a request hook and will be skipped",
-      self.name
-    );
-  }
-}
-
-type SharedModule = Arc<ModuleEntry<dyn Module>>;
-type SharedAsyncModule = Arc<ModuleEntry<dyn AsyncModule>>;
-
-#[derive(Default)]
-struct ModuleScheduling {
-  concurrent:   AtomicBool,
-  synchronous:  RwLock<()>,
-  asynchronous: AsyncRwLock<()>,
-}
-
-#[derive(Clone, Copy)]
-enum HookPhase {
-  PreRoute,
-  PostRoute,
-}
 
 /// A router dispatches requests through its handlers, partials, and modules.
 ///
@@ -102,9 +56,7 @@ pub struct Router {
   character_set:         String,
   languages:             Vec<String>,
   port:                  u16,
-  async_modules:         Arc<AsyncMutex<Vec<SharedAsyncModule>>>,
-  modules:               Arc<Mutex<Vec<SharedModule>>>,
-  module_scheduling:     Arc<ModuleScheduling>,
+  modules:               ModuleRegistry,
   options:               HashSet<RouterOption>,
   listener_address:      String,
   connection_limits:     ConnectionLimits,
@@ -119,9 +71,7 @@ struct RequestHandler {
   post_route_callback: Arc<dyn PostRouteHook>,
   character_set:       String,
   languages_joined:    String,
-  async_modules:       Arc<AsyncMutex<Vec<SharedAsyncModule>>>,
-  modules:             Arc<Mutex<Vec<SharedModule>>>,
-  module_scheduling:   Arc<ModuleScheduling>,
+  modules:             ModuleRegistry,
   options:             HashSet<RouterOption>,
   connection_limits:   ConnectionLimits,
 }
@@ -206,16 +156,7 @@ impl RequestHandler {
       certificate:  peer_certificate.clone(),
     };
 
-    call_async_modules(
-      &self.async_modules,
-      &self.module_scheduling,
-      &hook_context,
-      HookPhase::PreRoute,
-    )
-    .await;
-    call_modules(&self.modules, &self.module_scheduling, |module| {
-      module.on_pre_route(&hook_context);
-    });
+    self.modules.run(&hook_context, HookPhase::PreRoute).await;
     self.pre_route_callback.call(&hook_context);
 
     let mut content = if let Ok(ref route) = route {
@@ -245,16 +186,7 @@ impl RequestHandler {
         .await
     };
 
-    call_async_modules(
-      &self.async_modules,
-      &self.module_scheduling,
-      &hook_context,
-      HookPhase::PostRoute,
-    )
-    .await;
-    call_modules(&self.modules, &self.module_scheduling, |module| {
-      module.on_post_route(&hook_context);
-    });
+    self.modules.run(&hook_context, HookPhase::PostRoute).await;
     self.post_route_callback.call(&hook_context, &mut content);
 
     let status_line = match status_line(
@@ -282,85 +214,6 @@ impl RequestHandler {
     .await??;
 
     Ok(())
-  }
-}
-
-fn call_modules(
-  modules: &Mutex<Vec<SharedModule>>,
-  scheduling: &ModuleScheduling,
-  hook: impl Fn(&dyn Module),
-) {
-  let invoke = || {
-    let modules = modules.lock().ok().map(|modules| modules.clone());
-
-    if let Some(modules) = modules {
-      for module in modules {
-        if !module.poisoned.load(Ordering::Acquire) {
-          let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-              hook(module.module.as_ref());
-            }));
-
-          if let Err(panic) = result {
-            module.poison();
-            std::panic::resume_unwind(panic);
-          }
-        }
-      }
-    }
-  };
-
-  if scheduling.concurrent.load(Ordering::Relaxed) {
-    let _permit = scheduling
-      .synchronous
-      .read()
-      .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-    invoke();
-  } else {
-    let _permit = scheduling
-      .synchronous
-      .write()
-      .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-    invoke();
-  }
-}
-
-async fn call_async_modules(
-  modules: &AsyncMutex<Vec<SharedAsyncModule>>,
-  scheduling: &ModuleScheduling,
-  context: &HookContext,
-  phase: HookPhase,
-) {
-  let invoke = async {
-    let modules = modules.lock().await.clone();
-
-    for module in modules {
-      if !module.poisoned.load(Ordering::Acquire) {
-        let hook = match phase {
-          HookPhase::PreRoute => module.module.on_pre_route(context),
-          HookPhase::PostRoute => module.module.on_post_route(context),
-        };
-
-        if let Err(panic) =
-          std::panic::AssertUnwindSafe(hook).catch_unwind().await
-        {
-          module.poison();
-          std::panic::resume_unwind(panic);
-        }
-      }
-    }
-  };
-
-  if scheduling.concurrent.load(Ordering::Relaxed) {
-    let _permit = scheduling.asynchronous.read().await;
-
-    invoke.await;
-  } else {
-    let _permit = scheduling.asynchronous.write().await;
-
-    invoke.await;
   }
 }
 
@@ -927,9 +780,7 @@ impl Router {
       post_route_callback: self.post_route_callback.clone(),
       character_set:       self.character_set.clone(),
       languages_joined:    self.languages.join(","),
-      async_modules:       self.async_modules.clone(),
       modules:             self.modules.clone(),
-      module_scheduling:   self.module_scheduling.clone(),
       options:             self.options.clone(),
       connection_limits:   self.connection_limits,
     });
@@ -1165,10 +1016,7 @@ impl Router {
     mut module: impl AsyncModule + 'static,
   ) -> &mut Self {
     module.on_attach(self).await;
-    (*self.async_modules.lock().await).push(ModuleEntry::new(
-      std::any::type_name_of_val(&module),
-      Box::new(module),
-    ));
+    self.modules.register_async(module).await;
 
     self
   }
@@ -1209,9 +1057,7 @@ impl Router {
   /// `examples/stateful_module.rs` implements every hook.
   pub fn attach(&mut self, mut module: impl Module + 'static) -> &mut Self {
     module.on_attach(self);
-    (*self.modules.lock().expect("modules lock poisoned")).push(
-      ModuleEntry::new(std::any::type_name_of_val(&module), Box::new(module)),
-    );
+    self.modules.register(module);
 
     self
   }
@@ -1303,10 +1149,7 @@ impl Router {
       }
 
       if *option == RouterOption::AllowConcurrentModules {
-        self
-          .module_scheduling
-          .concurrent
-          .store(true, Ordering::Relaxed);
+        self.modules.set_concurrent(true);
       } else {
         self.options.insert(*option);
       }
@@ -1334,10 +1177,7 @@ impl Router {
   pub fn toggle_options(&mut self, options: &[RouterOption]) -> &mut Self {
     for option in options {
       if *option == RouterOption::AllowConcurrentModules {
-        self
-          .module_scheduling
-          .concurrent
-          .fetch_xor(true, Ordering::Relaxed);
+        self.modules.toggle_concurrent();
       } else if self.options.contains(option) {
         self.remove_options(std::slice::from_ref(option));
       } else {
@@ -1365,10 +1205,7 @@ impl Router {
       }
 
       if *option == RouterOption::AllowConcurrentModules {
-        self
-          .module_scheduling
-          .concurrent
-          .store(false, Ordering::Relaxed);
+        self.modules.set_concurrent(false);
       } else {
         self.options.remove(option);
       }
@@ -1419,9 +1256,7 @@ impl Default for Router {
       character_set:         "utf-8".to_string(),
       languages:             vec!["en".to_string()],
       port:                  1965,
-      modules:               Arc::new(Mutex::new(vec![])),
-      async_modules:         Arc::new(AsyncMutex::new(vec![])),
-      module_scheduling:     Arc::new(ModuleScheduling::default()),
+      modules:               ModuleRegistry::default(),
       options:               HashSet::new(),
       private_key_content:   None,
       certificate_content:   None,

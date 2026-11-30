@@ -1,25 +1,19 @@
 use super::{
-  call_async_modules,
-  call_modules,
   render_footer,
   request::parse_uri,
   resolve_lookup_path,
   serialize_response,
   status_line,
-  HookPhase,
-  ModuleScheduling,
   Router,
 };
 use crate::{
-  context::{HookContext, Parameters, RouteContext},
+  context::{Parameters, RouteContext},
   handler::Partial,
-  module::{AsyncModule, Module},
   response::Response,
   router_option::RouterOption::{
     self,
     AddMissingTrailingSlash,
     AllowCaseInsensitiveLookup,
-    AllowConcurrentModules,
     RemoveExtraTrailingSlash,
   },
 };
@@ -27,25 +21,8 @@ use matchit::Router as MatchRouter;
 use std::{
   collections::HashSet,
   panic::{catch_unwind, AssertUnwindSafe},
-  sync::{
-    atomic::{AtomicBool, Ordering},
-    mpsc,
-    Arc,
-    Mutex,
-  },
-  time::Duration,
+  sync::{Arc, Mutex},
 };
-
-const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
-
-fn hook_context() -> HookContext {
-  HookContext {
-    peer_address: None,
-    url:          "gemini://localhost/".parse().unwrap(),
-    parameters:   None,
-    certificate:  None,
-  }
-}
 
 fn resolve(
   options: &[RouterOption],
@@ -411,200 +388,6 @@ fn trailing_slash_fixes_preserve_case_insensitive_parameters() {
 
   assert_eq!(path, "/uSeRs/Alice/");
   assert_eq!(matched.parameters.get("Name"), Some("Alice"));
-}
-
-#[test]
-fn shared_synchronous_modules_allow_overlapping_invocations() {
-  struct SignalingModule(mpsc::Sender<()>);
-
-  impl Module for SignalingModule {
-    fn on_pre_route(&self, _: &HookContext) { self.0.send(()).unwrap(); }
-  }
-
-  struct BlockingModule {
-    entered: mpsc::Sender<()>,
-    release: Mutex<mpsc::Receiver<()>>,
-    blocked: AtomicBool,
-  }
-
-  impl Module for BlockingModule {
-    fn on_pre_route(&self, _: &HookContext) {
-      if !self.blocked.swap(true, Ordering::Relaxed) {
-        self.entered.send(()).unwrap();
-        self
-          .release
-          .lock()
-          .unwrap()
-          .recv_timeout(HOOK_TIMEOUT)
-          .unwrap();
-      }
-    }
-  }
-
-  let (signal, progress) = mpsc::channel();
-  let (entered, entry) = mpsc::channel();
-  let (release, resume) = mpsc::channel();
-  let mut router = Router::new();
-
-  router.attach(SignalingModule(signal));
-  router.attach(BlockingModule {
-    entered,
-    release: Mutex::new(resume),
-    blocked: AtomicBool::new(false),
-  });
-
-  let modules = router.modules.clone();
-  let scheduling = Arc::new(ModuleScheduling::default());
-  let first_scheduling = scheduling.clone();
-  let first_modules = modules.clone();
-
-  scheduling.concurrent.store(true, Ordering::Relaxed);
-
-  let first = std::thread::spawn(move || {
-    call_modules(&first_modules, &first_scheduling, |module| {
-      module.on_pre_route(&hook_context());
-    });
-  });
-
-  progress.recv_timeout(HOOK_TIMEOUT).unwrap();
-  entry.recv_timeout(HOOK_TIMEOUT).unwrap();
-
-  let second = std::thread::spawn(move || {
-    call_modules(&modules, &scheduling, |module| {
-      module.on_pre_route(&hook_context());
-    });
-  });
-  let advanced = progress.recv_timeout(HOOK_TIMEOUT);
-
-  second.join().unwrap();
-  release.send(()).unwrap();
-  first.join().unwrap();
-  advanced.expect("the first module was blocked by the second module");
-}
-
-#[test]
-fn module_scheduling_options_are_shared_across_router_clones() {
-  let mut router = Router::new();
-  let mut cloned = router.clone();
-  let enabled = || router.module_scheduling.concurrent.load(Ordering::Relaxed);
-
-  assert!(!enabled());
-  cloned.add_options(&[AllowConcurrentModules]);
-  assert!(enabled());
-  cloned.toggle_options(&[AllowConcurrentModules]);
-  assert!(!enabled());
-  cloned.toggle_options(&[AllowConcurrentModules]);
-  assert!(enabled());
-  router.remove_options(&[AllowConcurrentModules]);
-  assert!(!cloned.module_scheduling.concurrent.load(Ordering::Relaxed));
-}
-
-#[test]
-fn synchronous_hook_phases_take_exclusive_or_shared_permits() {
-  let mut router = Router::new();
-
-  router.attach(SchedulingProbe);
-  call_modules(&router.modules, &router.module_scheduling, |_| {
-    assert!(router.module_scheduling.synchronous.try_read().is_err());
-  });
-  router.add_options(&[AllowConcurrentModules]);
-  call_modules(&router.modules, &router.module_scheduling, |_| {
-    assert!(router.module_scheduling.synchronous.try_read().is_ok());
-    assert!(router.module_scheduling.synchronous.try_write().is_err());
-  });
-}
-
-struct SchedulingProbe;
-
-impl Module for SchedulingProbe {}
-
-#[async_trait::async_trait]
-impl AsyncModule for SchedulingProbe {}
-
-#[cfg_attr(feature = "tokio", tokio::test(flavor = "current_thread"))]
-#[cfg_attr(feature = "async-std", async_std::test)]
-async fn exclusive_async_phases_wait_for_existing_concurrent_phases() {
-  use std::{future::Future, pin::pin, task::Poll};
-
-  let mut router = Router::new();
-  let context = hook_context();
-
-  router.attach_async(SchedulingProbe).await;
-
-  for phase in [HookPhase::PreRoute, HookPhase::PostRoute] {
-    let shared = router.module_scheduling.asynchronous.read().await;
-    let mut dispatch = pin!(call_async_modules(
-      &router.async_modules,
-      &router.module_scheduling,
-      &context,
-      phase,
-    ));
-
-    std::future::poll_fn(|context| {
-      assert!(dispatch.as_mut().poll(context).is_pending());
-      Poll::Ready(())
-    })
-    .await;
-    drop(shared);
-
-    dispatch.await;
-  }
-
-  router.add_options(&[AllowConcurrentModules]);
-
-  let scheduling = router.module_scheduling.clone();
-  let modules = router.async_modules.clone();
-  let shared = scheduling.asynchronous.read().await;
-  let mut concurrent = pin!(call_async_modules(
-    &modules,
-    &scheduling,
-    &context,
-    HookPhase::PreRoute,
-  ));
-
-  std::future::poll_fn(|context| {
-    assert!(concurrent.as_mut().poll(context).is_ready());
-    Poll::Ready(())
-  })
-  .await;
-  router.remove_options(&[AllowConcurrentModules]);
-
-  let mut exclusive = pin!(call_async_modules(
-    &modules,
-    &scheduling,
-    &context,
-    HookPhase::PostRoute,
-  ));
-
-  std::future::poll_fn(|context| {
-    assert!(exclusive.as_mut().poll(context).is_pending());
-    Poll::Ready(())
-  })
-  .await;
-  drop(shared);
-
-  exclusive.await;
-}
-
-#[cfg_attr(feature = "tokio", tokio::test(flavor = "current_thread"))]
-#[cfg_attr(feature = "async-std", async_std::test)]
-async fn attached_modules_record_their_type_names() {
-  struct Named;
-
-  impl Module for Named {}
-
-  #[async_trait::async_trait]
-  impl AsyncModule for Named {}
-
-  let mut router = Router::new();
-
-  router.attach(Named);
-  router.attach_async(Named).await;
-
-  let async_name = router.async_modules.lock().await[0].name;
-
-  assert!(router.modules.lock().unwrap()[0].name.ends_with("::Named"));
-  assert!(async_name.ends_with("::Named"));
 }
 
 #[test]
