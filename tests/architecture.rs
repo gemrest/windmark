@@ -115,6 +115,24 @@ fn local_and_continuous_integration_toolchains_agree() {
       "the justfile and CI pin different toolchains",
     );
   }
+
+  for (file_name, source) in
+    [("justfile", &justfile), ("check.yaml", &workflow)]
+  {
+    for marker in ["cargo +", "rust-toolchain@", "--toolchain "] {
+      for (position, _) in source.match_indices(marker) {
+        let pinned = &source[position + marker.len()..];
+
+        assert!(
+          !pinned.starts_with(|character: char| character.is_ascii_digit())
+            && !pinned.starts_with("nightly")
+            && !pinned.starts_with("stable"),
+          "{file_name} spells a toolchain after `{marker}` instead of using \
+           its declared pin",
+        );
+      }
+    }
+  }
 }
 
 /// Map each name that `parent` re-exports from a sibling module to that
@@ -125,12 +143,15 @@ fn parent_reexports(
 ) -> Vec<(String, String)> {
   let mut reexports = Vec::new();
 
-  for line in parent.lines() {
-    let Some(path) = line
-      .trim()
-      .trim_start_matches("pub ")
-      .strip_prefix("use ")
-      .and_then(|path| path.strip_suffix(';'))
+  for statement in parent.split(';') {
+    let statement: String = statement
+      .lines()
+      .map(str::trim)
+      .filter(|line| !line.starts_with("//") && !line.starts_with('#'))
+      .collect();
+    let Some(path) = ["pub(crate) use ", "pub(super) use ", "pub use ", "use "]
+      .iter()
+      .find_map(|prefix| statement.strip_prefix(prefix))
     else {
       continue;
     };
@@ -140,7 +161,9 @@ fn parent_reexports(
 
     if siblings.iter().any(|sibling| sibling == module) {
       for name in names.trim_matches(['{', '}']).split(',') {
-        reexports.push((name.trim().to_owned(), module.to_owned()));
+        if !name.trim().is_empty() {
+          reexports.push((name.trim().to_owned(), module.to_owned()));
+        }
       }
     }
   }
@@ -179,6 +202,19 @@ fn sibling_imports(
       {
         imports.push(sibling.clone());
       }
+    }
+  }
+
+  for sibling in siblings {
+    let referenced = [
+      format!("super::{sibling}::"),
+      format!("crate::router::{sibling}::"),
+    ]
+    .iter()
+    .any(|path| source.contains(path.as_str()));
+
+    if referenced && !imports.contains(sibling) {
+      imports.push(sibling.clone());
     }
   }
 
@@ -241,6 +277,7 @@ fn router_submodules_form_no_cycles() {
 
   assert!(
     imports_of("request_handler").contains(&"routes".to_owned())
+      && imports_of("response_encoding").contains(&"request".to_owned())
       && reexports.iter().any(|(name, _)| name == "ConnectionLimits"),
     "the import scan no longer recognises sibling imports",
   );
@@ -305,28 +342,80 @@ fn log_messages_never_include_request_data() {
           continue;
         }
 
-        let arguments = &source[position..];
+        let arguments = &source[position + level.len()..];
         let invocation =
           &arguments[..arguments.find(");").unwrap_or(arguments.len())];
 
-        for request_data in [
-          "url",
-          "peer",
-          "certificate",
-          "context",
-          "parameters",
-          "request",
-        ] {
+        for identifier in logged_identifiers(invocation) {
           assert!(
-            !invocation.contains(&format!("{{{request_data}"))
-              && !invocation.contains(&format!(", {request_data}")),
-            "{path} logs `{request_data}`; ADR-008 keeps request data out of \
+            ![
+              "url",
+              "peer_address",
+              "certificate",
+              "context",
+              "route_context",
+              "hook_context",
+              "error_context",
+              "parameters",
+              "request",
+            ]
+            .contains(&identifier.as_str()),
+            "{path} logs `{identifier}`; ADR-008 keeps request data out of \
              library logs",
           );
         }
       }
     }
   }
+}
+
+/// Return the identifiers a log invocation's arguments mention: names outside
+/// string literals and names captured by `{name}` placeholders, but not the
+/// words of the message itself.
+fn logged_identifiers(arguments: &str) -> Vec<String> {
+  let mut identifiers = Vec::new();
+  let mut current = String::new();
+  let mut in_string = false;
+  let mut in_placeholder = false;
+  let mut characters = arguments.chars().peekable();
+
+  while let Some(character) = characters.next() {
+    let collecting = !in_string || in_placeholder;
+
+    if collecting && (character.is_alphanumeric() || character == '_') {
+      current.push(character);
+
+      continue;
+    }
+
+    if !current.is_empty() {
+      identifiers.push(std::mem::take(&mut current));
+    }
+
+    match character {
+      '\\' if in_string => {
+        characters.next();
+      }
+      '"' => {
+        in_string = !in_string;
+        in_placeholder = false;
+      }
+      '{' if in_string =>
+        if characters.peek() == Some(&'{') {
+          characters.next();
+        } else {
+          in_placeholder = true;
+        },
+      ':' | '}' if in_placeholder => in_placeholder = false,
+      _ => {}
+    }
+  }
+
+  if !current.is_empty() {
+    identifiers.push(current);
+  }
+
+  identifiers
 }
 
 #[test]
