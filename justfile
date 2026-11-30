@@ -16,12 +16,15 @@ fetch:
 
 # `cargo fmt` resolves `rustfmt` via PATH, so prepend the pinned nightly
 # toolchain's bin to reach nightly rustfmt (the unstable rustfmt.toml options
-# need it).
+# need it). Each recipe first checks that its toolchain is installed, because
+# a failed lookup would otherwise fall back to the default toolchain.
 fmt:
+  @rustup which --toolchain {{ rustfmt-toolchain }} rustfmt > /dev/null
   PATH="$(dirname "$(rustup which --toolchain {{ rustfmt-toolchain }} rustfmt)"):$PATH" cargo fmt
 
 [private]
 generic-task task async-feature:
+  @rustup which --toolchain {{ rust-toolchain }} rustc > /dev/null
   PATH="$(dirname "$(rustup which --toolchain {{ rust-toolchain }} rustc)"):$PATH" \
     cargo {{ task }} --no-default-features \
     {{ default-features }}{{ async-feature }}
