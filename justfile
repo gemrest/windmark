@@ -24,7 +24,7 @@ fmt:
 
 [private]
 generic-task task async-feature:
-  @rustup which --toolchain {{ rust-toolchain }} rustc > /dev/null
+  @rustup which --toolchain {{ rust-toolchain }} {{ if task == "clippy" { "cargo-clippy" } else { "rustc" } }} > /dev/null
   PATH="$(dirname "$(rustup which --toolchain {{ rust-toolchain }} rustc)"):$PATH" \
     cargo {{ task }} --no-default-features \
     {{ default-features }}{{ async-feature }}
