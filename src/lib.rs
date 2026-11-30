@@ -29,12 +29,10 @@ pub mod prelude;
 pub mod response;
 pub mod router;
 pub mod router_option;
+mod runtime;
 pub mod utilities;
 
 #[macro_use]
 extern crate log;
 
-#[cfg(feature = "async-std")]
-pub use async_std::main;
-#[cfg(feature = "tokio")]
-pub use tokio::main;
+pub use runtime::main;

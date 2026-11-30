@@ -4,11 +4,15 @@ use crate::{
   module::{AsyncModule, Module},
   response::Response,
   router_option::RouterOption,
-};
-#[cfg(feature = "async-std")]
-use async_std::{
-  io::{ReadExt, WriteExt},
-  sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock},
+  runtime::{
+    with_timeout,
+    AsyncMutex,
+    AsyncReadExt,
+    AsyncRwLock,
+    AsyncWriteExt,
+    TcpListener,
+    TlsStream,
+  },
 };
 use futures_util::FutureExt;
 use openssl::ssl::{self, SslAcceptor, SslMethod};
@@ -25,11 +29,6 @@ use std::{
   },
   time,
 };
-#[cfg(feature = "tokio")]
-use tokio::{
-  io::{AsyncReadExt, AsyncWriteExt},
-  sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock},
-};
 
 mod connections;
 mod request;
@@ -37,21 +36,10 @@ mod routes;
 mod server;
 
 pub use connections::ConnectionLimits;
-use connections::{with_timeout, TcpListener};
 use routes::Routes;
 pub use server::Server;
 
 const MAX_REQUEST_URI_BYTES: usize = 1024;
-
-#[cfg(feature = "tokio")]
-type TcpStream = tokio::net::TcpStream;
-#[cfg(feature = "async-std")]
-type TcpStream = async_std::net::TcpStream;
-
-#[cfg(feature = "tokio")]
-type Stream = tokio_openssl::SslStream<TcpStream>;
-#[cfg(feature = "async-std")]
-type Stream = async_std_openssl::SslStream<TcpStream>;
 
 struct ModuleEntry<M: ?Sized> {
   name:     &'static str,
@@ -140,7 +128,7 @@ struct RequestHandler {
 
 impl RequestHandler {
   #[allow(clippy::too_many_lines)]
-  async fn handle(&self, stream: &mut Stream) -> Result<(), Box<dyn Error>> {
+  async fn handle(&self, stream: &mut TlsStream) -> Result<(), Box<dyn Error>> {
     let mut buffer = [0u8; MAX_REQUEST_URI_BYTES];
     let mut footer = String::new();
     let mut header = String::new();

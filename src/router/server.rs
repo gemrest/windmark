@@ -1,4 +1,5 @@
-use super::{connections, RequestHandler, TcpListener};
+use super::{connections, RequestHandler};
+use crate::runtime::{self, TcpListener};
 use openssl::ssl::SslAcceptor;
 use std::{future::Future, io, net::SocketAddr, sync::Arc};
 
@@ -27,16 +28,7 @@ impl Server {
   /// Serve requests until an interrupt arrives under Tokio, then drain
   /// connections for the configured period. Under `async-std`, serve until
   /// the process terminates; use `run_until` for controlled shutdown.
-  pub async fn run(self) {
-    #[cfg(feature = "tokio")]
-    let shutdown = async {
-      let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(feature = "async-std")]
-    let shutdown = std::future::pending();
-
-    self.run_until(shutdown).await;
-  }
+  pub async fn run(self) { self.run_until(runtime::interrupt()).await; }
 
   /// Serve requests until `shutdown` completes, then drain connections for
   /// the configured period and cancel any remaining handler futures.
