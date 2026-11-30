@@ -1,6 +1,10 @@
 //! This module encodes a handler's response as Gemini wire bytes.
 
-use crate::{context::RouteContext, handler::Partial, response::Response};
+use crate::{
+  context::RouteContext,
+  handler::Partial,
+  response::{Response, SUCCESS},
+};
 use log::error;
 use std::{fmt::Write, sync::Arc};
 
@@ -82,11 +86,11 @@ pub fn status_line(
 ) -> Result<String, &'static str> {
   let status = content.status();
 
-  if matches!(status, 20..=22) {
+  if content.is_success() {
     let metadata =
       response_metadata(content, default_character_set, default_languages)?;
 
-    return Ok(format!("20 {metadata}"));
+    return Ok(format!("{SUCCESS} {metadata}"));
   }
 
   if !matches!(status, 10 | 11 | 30 | 31 | 40..=44 | 50..=53 | 59..=62) {
@@ -125,7 +129,7 @@ fn response_metadata(
   default_character_set: &str,
   default_languages: &str,
 ) -> Result<String, &'static str> {
-  let text_payload = content.status() == 20;
+  let text_payload = content.has_text_body();
   let media_type = content.mime().unwrap_or(if text_payload {
     "text/gemini"
   } else {

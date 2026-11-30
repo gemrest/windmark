@@ -9,6 +9,13 @@ macro_rules! response {
   };
 }
 
+/// Gemini's success status. Windmark also uses the internal statuses
+/// `BINARY_SUCCESS` and `AUTOMATIC_BINARY_SUCCESS` for binary payloads; the
+/// server sends both as `SUCCESS`.
+pub(crate) const SUCCESS: i32 = 20;
+const BINARY_SUCCESS: i32 = 21;
+const AUTOMATIC_BINARY_SUCCESS: i32 = 22;
+
 /// A response holds the status and content returned by a handler.
 ///
 /// The server replaces responses whose status or metadata cannot be encoded
@@ -67,7 +74,7 @@ impl Response {
 
   #[allow(clippy::needless_pass_by_value)]
   pub fn success(content: impl ToString) -> Self {
-    Self::new(20, content.to_string())
+    Self::new(SUCCESS, content.to_string())
   }
 
   #[must_use]
@@ -75,7 +82,7 @@ impl Response {
     content: impl AsRef<[u8]>,
     mime: impl Into<String> + AsRef<str>,
   ) -> Self {
-    let mut response = Self::new(21, String::new());
+    let mut response = Self::new(BINARY_SUCCESS, String::new());
 
     response.payload = Payload::Binary(content.as_ref().to_vec());
 
@@ -87,7 +94,7 @@ impl Response {
   #[cfg(feature = "auto-deduce-mime")]
   #[must_use]
   pub fn binary_success_auto(content: &[u8]) -> Self {
-    let mut response = Self::new(22, String::new());
+    let mut response = Self::new(AUTOMATIC_BINARY_SUCCESS, String::new());
 
     response.with_mime(tree_magic_mini::from_u8(content));
 
@@ -101,7 +108,7 @@ impl Response {
     Self {
       status,
       mime: None,
-      payload: if matches!(status, 21 | 22) {
+      payload: if matches!(status, BINARY_SUCCESS | AUTOMATIC_BINARY_SUCCESS) {
         Payload::Binary(Vec::new())
       } else {
         Payload::Text(content.into())
@@ -131,7 +138,7 @@ impl Response {
     footer: &str,
   ) -> usize {
     match &self.payload {
-      Payload::Text(content) if self.status == 20 =>
+      Payload::Text(content) if self.has_text_body() =>
         header.len() + content.len() + footer.len() + 2,
       Payload::Binary(bytes) => bytes.len(),
       Payload::Text(_) => 0,
@@ -145,7 +152,7 @@ impl Response {
     footer: &str,
   ) {
     match &self.payload {
-      Payload::Text(content) if self.status == 20 => {
+      Payload::Text(content) if self.has_text_body() => {
         let text = self.mime.as_deref().is_none_or(|mime| {
           mime
             .split_once('/')
@@ -176,6 +183,18 @@ impl Response {
       Payload::Text(_) => {}
     }
   }
+
+  /// Report whether the server sends this response as a success.
+  pub(crate) const fn is_success(&self) -> bool {
+    matches!(
+      self.status,
+      SUCCESS | BINARY_SUCCESS | AUTOMATIC_BINARY_SUCCESS
+    )
+  }
+
+  /// Report whether this response carries a text body, which only a plain
+  /// success does; other text responses carry header metadata instead.
+  pub(crate) const fn has_text_body(&self) -> bool { self.status == SUCCESS }
 
   /// Return the status supplied to the constructor, including internal binary
   /// statuses 21 and 22. Replace the response to change its status or payload
