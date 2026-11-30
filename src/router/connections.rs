@@ -39,7 +39,7 @@ fn spawn_connection(
   stream: TcpStream,
 ) -> ConnectionTask {
   let (abort, registration) = AbortHandle::new_pair();
-  let connection = async move {
+  let served_connection = async move {
     let ssl = Ssl::new(acceptor.context())?;
     let mut stream = TlsStream::new(ssl, stream)?;
     let limits = handler.connection_limits;
@@ -59,18 +59,18 @@ fn spawn_connection(
 
     Ok::<(), runtime::TaskError>(())
   };
-  let connection = async move {
-    match AssertUnwindSafe(connection).catch_unwind().await {
+  let reported_connection = async move {
+    match AssertUnwindSafe(served_connection).catch_unwind().await {
       Ok(Ok(())) => {}
       Ok(Err(error)) => error!("connection error: {error}"),
       Err(_) => error!("connection task panicked"),
     }
   };
-  let connection = async move {
+  let abortable_connection = async move {
     // An abort is the requested cancellation, so it needs no report.
-    let _ = Abortable::new(connection, registration).await;
+    let _ = Abortable::new(reported_connection, registration).await;
   };
-  let task = runtime::spawn(connection);
+  let task = runtime::spawn(abortable_connection);
   let completion = async move {
     if let Err(error) = task.await {
       error!("connection task failed: {error}");
