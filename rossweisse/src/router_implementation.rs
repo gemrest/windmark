@@ -31,8 +31,12 @@ pub fn expand(item: &syn::ItemImpl) -> syn::Result<TokenStream> {
     };
     let is_index = match &route_attribute.meta {
       syn::Meta::Path(_) => false,
+      // Each `#[route]` expansion reports its own malformed arguments, so an
+      // argument that does not parse here only means the route is not `/`.
       _ =>
-        route_attribute.parse_args_with(crate::route_argument_selects_index)?,
+        route_attribute
+          .parse_args_with(crate::route_argument_selects_index)
+          .unwrap_or(false),
     };
     let path = if is_index {
       "/".to_owned()
