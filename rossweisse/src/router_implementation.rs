@@ -29,9 +29,11 @@ pub fn expand(item: &syn::ItemImpl) -> syn::Result<TokenStream> {
     }) else {
       continue;
     };
+    // The `#[route]` attribute reports invalid arguments itself, so an
+    // argument that does not parse here only means "not the index".
     let is_index = route_attribute
-      .parse_args::<syn::Ident>()
-      .is_ok_and(|argument| argument == "index");
+      .parse_args_with(crate::parse_route_argument)
+      .unwrap_or(false);
     let path = if is_index {
       "/".to_owned()
     } else {

@@ -14,7 +14,7 @@ mod router_implementation;
 mod router_struct;
 
 use proc_macro::TokenStream;
-use syn::{punctuated::Punctuated, Error, Item, Meta, Token};
+use syn::{parse::Parser, punctuated::Punctuated, Error, Item, Meta, Token};
 
 /// Mark a `struct` as a router or an `impl` block as a router implementation.
 ///
@@ -92,20 +92,32 @@ pub fn route(arguments: TokenStream, item: TokenStream) -> TokenStream {
         ));
       };
 
-      if !arguments.is_empty() {
-        let argument = syn::parse::<syn::Ident>(arguments)?;
-
-        if argument != "index" {
-          return Err(Error::new_spanned(
-            argument,
-            "the only supported route argument is `index`",
-          ));
-        }
-      }
+      parse_route_argument.parse(arguments)?;
 
       Ok(quote::quote! { #function }.into())
     })
     .unwrap_or_else(|error| error.into_compile_error().into())
+}
+
+/// Parse `#[route]` arguments and report whether they mount the method at
+/// `/`. No argument mounts it at its own name; `index` is the only argument.
+fn parse_route_argument(
+  input: syn::parse::ParseStream<'_>,
+) -> syn::Result<bool> {
+  if input.is_empty() {
+    return Ok(false);
+  }
+
+  let argument: syn::Ident = input.parse()?;
+
+  if argument != "index" {
+    return Err(Error::new_spanned(
+      argument,
+      "the only supported route argument is `index`",
+    ));
+  }
+
+  Ok(true)
 }
 
 fn conditional_attributes(
