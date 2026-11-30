@@ -76,10 +76,8 @@ pub async fn shutdown(stream: &mut TlsStream) -> io::Result<()> {
   result
 }
 
-/// Complete when the process receives an interrupt under Tokio. The
-/// async-std runtime has no signal support, so the future never completes;
-/// neither does it under Tokio when the interrupt handler cannot be
-/// installed.
+/// The async-std runtime has no signal support, so under it this never
+/// completes.
 pub async fn interrupt() {
   #[cfg(feature = "tokio")]
   match tokio::signal::ctrl_c().await {

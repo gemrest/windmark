@@ -16,17 +16,16 @@ use std::{error::Error, io::ErrorKind, sync::Arc};
 
 #[derive(Clone)]
 pub struct RequestHandler {
-  pub routes:              Routes,
-  pub error_handler:       Arc<dyn ErrorResponse>,
-  pub headers:             PartialRegistry,
-  pub footers:             PartialRegistry,
-  pub pre_route_callback:  Arc<dyn PreRouteHook>,
-  pub post_route_callback: Arc<dyn PostRouteHook>,
-  pub character_set:       String,
-  /// The default languages, comma-separated as the `lang` parameter wants.
-  pub languages:           String,
-  pub modules:             ModuleRegistry,
-  pub connection_limits:   ConnectionLimits,
+  pub routes:                    Routes,
+  pub error_handler:             Arc<dyn ErrorResponse>,
+  pub headers:                   PartialRegistry,
+  pub footers:                   PartialRegistry,
+  pub pre_route_callback:        Arc<dyn PreRouteHook>,
+  pub post_route_callback:       Arc<dyn PostRouteHook>,
+  pub character_set:             String,
+  pub comma_separated_languages: String,
+  pub modules:                   ModuleRegistry,
+  pub connection_limits:         ConnectionLimits,
 }
 
 impl RequestHandler {
@@ -100,7 +99,7 @@ impl RequestHandler {
     let response = encode_response(
       content,
       &self.character_set,
-      &self.languages,
+      &self.comma_separated_languages,
       &header,
       &footer,
     );
@@ -126,24 +125,24 @@ impl RequestHandler {
 impl Default for RequestHandler {
   fn default() -> Self {
     Self {
-      routes:              Routes::default(),
-      error_handler:       Arc::new(|_| {
+      routes:                    Routes::default(),
+      error_handler:             Arc::new(|_| {
         async {
           Response::not_found(
             "This capsule has not implemented an error handler...",
           )
         }
       }),
-      headers:             PartialRegistry::default(),
-      footers:             PartialRegistry::default(),
-      pre_route_callback:  Arc::new((|_| {}) as fn(&HookContext)),
-      post_route_callback: Arc::new(
+      headers:                   PartialRegistry::default(),
+      footers:                   PartialRegistry::default(),
+      pre_route_callback:        Arc::new((|_| {}) as fn(&HookContext)),
+      post_route_callback:       Arc::new(
         (|_, _: &mut Response| {}) as fn(&HookContext, &mut Response),
       ),
-      character_set:       "utf-8".to_string(),
-      languages:           "en".to_string(),
-      modules:             ModuleRegistry::default(),
-      connection_limits:   ConnectionLimits::default(),
+      character_set:             "utf-8".to_string(),
+      comma_separated_languages: "en".to_string(),
+      modules:                   ModuleRegistry::default(),
+      connection_limits:         ConnectionLimits::default(),
     }
   }
 }

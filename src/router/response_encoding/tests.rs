@@ -13,7 +13,7 @@ fn default_status_line(response: &Response) -> Result<String, &'static str> {
   status_line(
     response,
     &router.request_handler.character_set,
-    &router.request_handler.languages,
+    &router.request_handler.comma_separated_languages,
   )
 }
 

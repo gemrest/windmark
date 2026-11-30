@@ -586,7 +586,7 @@ impl Router {
   /// ```
   pub fn set_languages<S>(&mut self, language: impl AsRef<[S]>) -> &mut Self
   where S: Into<String> + AsRef<str> {
-    self.request_handler.languages = language
+    self.request_handler.comma_separated_languages = language
       .as_ref()
       .iter()
       .map(AsRef::as_ref)
