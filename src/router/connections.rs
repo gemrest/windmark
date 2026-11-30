@@ -6,6 +6,7 @@ use futures_util::{
   FutureExt,
   StreamExt,
 };
+use log::error;
 use openssl::ssl::{Ssl, SslAcceptor};
 use std::{
   future::Future,

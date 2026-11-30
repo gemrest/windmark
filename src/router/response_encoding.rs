@@ -1,6 +1,7 @@
 //! This module encodes a handler's response as Gemini wire bytes.
 
 use crate::{context::RouteContext, handler::Partial, response::Response};
+use log::error;
 use std::{fmt::Write, sync::Arc};
 
 const ENCODING_FAILURE: &str = "The server could not encode the response";

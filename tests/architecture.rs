@@ -62,3 +62,13 @@ fn only_the_runtime_module_selects_an_async_runtime() {
     }
   }
 }
+
+#[test]
+fn dependencies_are_imported_explicitly() {
+  for (path, source) in library_sources() {
+    assert!(
+      !source.contains("#[macro_use]") && !source.contains("extern crate"),
+      "{path} imports macros implicitly; name them in a `use` declaration",
+    );
+  }
+}

@@ -32,7 +32,4 @@ pub mod router_option;
 mod runtime;
 pub mod utilities;
 
-#[macro_use]
-extern crate log;
-
 pub use runtime::main;

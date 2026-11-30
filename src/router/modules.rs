@@ -4,6 +4,7 @@ use crate::{
   runtime::{AsyncMutex, AsyncRwLock},
 };
 use futures_util::FutureExt;
+use log::warn;
 use std::{
   panic::AssertUnwindSafe,
   sync::{
