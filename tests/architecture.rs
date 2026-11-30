@@ -59,7 +59,6 @@ fn pinned_value<'source>(source: &'source str, prefix: &str) -> &'source str {
     .trim_matches('"')
 }
 
-/// ADR-001.
 #[test]
 fn only_the_runtime_module_selects_an_async_runtime() {
   for (path, source) in non_test_library_sources() {
@@ -83,7 +82,6 @@ fn only_the_runtime_module_selects_an_async_runtime() {
   }
 }
 
-/// ADR-006.
 #[test]
 fn dependencies_are_imported_explicitly() {
   for (path, source) in library_sources() {
@@ -94,7 +92,6 @@ fn dependencies_are_imported_explicitly() {
   }
 }
 
-/// ADR-009.
 #[test]
 fn local_and_continuous_integration_toolchains_agree() {
   let justfile = read_repository_file("justfile");
@@ -131,7 +128,6 @@ fn local_and_continuous_integration_toolchains_agree() {
   }
 }
 
-/// ADR-011.
 #[test]
 fn blocking_locks_recover_from_poisoning() {
   for (path, source) in non_test_library_sources() {
@@ -157,7 +153,6 @@ fn blocking_locks_recover_from_poisoning() {
   }
 }
 
-/// ADR-012.
 #[test]
 fn discarded_results_state_why() {
   for (path, source) in non_test_library_sources() {
@@ -182,7 +177,6 @@ fn discarded_results_state_why() {
   }
 }
 
-/// ADR-013.
 #[test]
 fn the_route_matcher_stays_an_implementation_detail() {
   for (path, source) in non_test_library_sources() {
@@ -198,7 +192,6 @@ fn the_route_matcher_stays_an_implementation_detail() {
   }
 }
 
-/// ADR-014.
 #[test]
 fn no_module_is_a_catch_all() {
   let catch_all_names = ["utilities", "utils", "helpers", "common", "misc"];
@@ -217,7 +210,6 @@ fn no_module_is_a_catch_all() {
   }
 }
 
-/// ADR-015.
 #[test]
 fn declared_minimum_rust_versions_are_the_tested_toolchain() {
   let workflow = read_repository_file(".github/workflows/check.yaml");
