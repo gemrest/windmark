@@ -13,21 +13,22 @@ const ENCODING_FAILURE: &str = "The server could not encode the response";
 /// Encode `content` with its status line, replacing a response whose header
 /// cannot be encoded with a temporary failure.
 pub fn encode_response(
-  mut content: Response,
+  content: Response,
   default_character_set: &str,
   default_languages: &str,
   header: &str,
   footer: &str,
 ) -> Vec<u8> {
-  let status_line =
+  let (content, status_line) =
     match status_line(&content, default_character_set, default_languages) {
-      Ok(line) => line,
+      Ok(line) => (content, line),
       Err(error) => {
         error!("response encoding error: {error}");
 
-        content = Response::temporary_failure(ENCODING_FAILURE);
+        let failure = Response::temporary_failure(ENCODING_FAILURE);
+        let line = format!("{} {ENCODING_FAILURE}", failure.status());
 
-        format!("40 {ENCODING_FAILURE}")
+        (failure, line)
       }
     };
 
