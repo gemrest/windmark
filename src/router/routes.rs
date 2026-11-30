@@ -108,12 +108,11 @@ impl Routes {
   ) -> Result<MatchedRoute<'_>, matchit::MatchError> {
     let mut offsets = Vec::new();
     let mut lookup = normalize_path(path, Some(&mut offsets));
-    let escapes_rewritten = matches!(lookup, Cow::Owned(_));
     let original_position = |lookup_position: usize| {
-      if escapes_rewritten {
-        offsets[lookup_position]
-      } else {
+      if offsets.is_empty() {
         lookup_position
+      } else {
+        offsets[lookup_position]
       }
     };
     let routes = self.folded.as_ref().map_or(&self.exact, |routes| {
