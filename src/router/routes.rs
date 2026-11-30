@@ -67,16 +67,6 @@ impl Routes {
       .map(|(pattern, _)| pattern.as_str())
   }
 
-  #[cfg(test)]
-  pub fn contains(&self, path: &str) -> bool {
-    let path = normalize_path(path, None);
-
-    self.folded.as_ref().map_or_else(
-      || self.exact.at(&path).is_ok(),
-      |routes| routes.at(&path.to_ascii_lowercase()).is_ok(),
-    )
-  }
-
   pub fn resolve(
     &self,
     request_path: &str,

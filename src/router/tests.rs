@@ -170,7 +170,7 @@ fn literal_colons_and_escaped_braces_mount_as_static_text() {
     .resolve("/literal/{braces}/ÄLICE.gmi")
     .unwrap();
 
-  assert!(router.request_handler.routes.contains("/TIME/12:30"));
+  assert!(router.request_handler.routes.resolve("/TIME/12:30").is_ok());
   assert_eq!(matched.parameters.get("Name"), Some("ÄLICE"));
 }
 
@@ -196,20 +196,48 @@ fn case_insensitive_matching_can_be_disabled_reenabled_and_cloned() {
   let mut router = Router::new();
 
   router.mount("/Mixed/{Name}", |_| Response::success("mixed"));
-  assert!(!router.request_handler.routes.contains("/mixed/Alice"));
+  assert!(router
+    .request_handler
+    .routes
+    .resolve("/mixed/Alice")
+    .is_err());
   router.add_options(&[AllowCaseInsensitiveLookup]);
-  assert!(router.request_handler.routes.contains("/mixed/Alice"));
+  assert!(router
+    .request_handler
+    .routes
+    .resolve("/mixed/Alice")
+    .is_ok());
 
   let cloned = router.clone();
 
   router.toggle_options(&[AllowCaseInsensitiveLookup]);
-  assert!(!router.request_handler.routes.contains("/mixed/Alice"));
-  assert!(cloned.request_handler.routes.contains("/mixed/Alice"));
+  assert!(router
+    .request_handler
+    .routes
+    .resolve("/mixed/Alice")
+    .is_err());
+  assert!(cloned
+    .request_handler
+    .routes
+    .resolve("/mixed/Alice")
+    .is_ok());
   router.toggle_options(&[AllowCaseInsensitiveLookup]);
-  assert!(router.request_handler.routes.contains("/mixed/Alice"));
+  assert!(router
+    .request_handler
+    .routes
+    .resolve("/mixed/Alice")
+    .is_ok());
   router.remove_options(&[AllowCaseInsensitiveLookup]);
-  assert!(!router.request_handler.routes.contains("/mixed/Alice"));
-  assert!(router.request_handler.routes.contains("/Mixed/Alice"));
+  assert!(router
+    .request_handler
+    .routes
+    .resolve("/mixed/Alice")
+    .is_err());
+  assert!(router
+    .request_handler
+    .routes
+    .resolve("/Mixed/Alice")
+    .is_ok());
 }
 
 #[test]
@@ -247,9 +275,9 @@ fn enabling_case_insensitive_matching_rejects_existing_conflicts() {
 
   assert!(result.is_err());
   assert!(!router.is_option_enabled(AllowCaseInsensitiveLookup));
-  assert!(router.request_handler.routes.contains("/Foo"));
-  assert!(router.request_handler.routes.contains("/foo"));
-  assert!(!router.request_handler.routes.contains("/FOO"));
+  assert!(router.request_handler.routes.resolve("/Foo").is_ok());
+  assert!(router.request_handler.routes.resolve("/foo").is_ok());
+  assert!(router.request_handler.routes.resolve("/FOO").is_err());
 }
 
 #[test]
@@ -274,7 +302,7 @@ fn mounting_case_conflicts_preserves_existing_routes() {
   assert_eq!(matched.parameters.get("Name"), Some("Alice"));
   assert_eq!(matched.parameters.get("Other"), None);
   router.mount("/Other", |_| Response::success("other"));
-  assert!(router.request_handler.routes.contains("/OTHER"));
+  assert!(router.request_handler.routes.resolve("/OTHER").is_ok());
 }
 
 #[test]
@@ -454,10 +482,18 @@ fn equivalent_route_collisions_leave_registered_handlers_available() {
   }));
 
   assert!(collision.is_err());
-  assert!(router.request_handler.routes.contains("/%7Euser"));
+  assert!(router.request_handler.routes.resolve("/%7Euser").is_ok());
   router.mount("/encoded%2Fslash", |_| Response::success("encoded"));
-  assert!(router.request_handler.routes.contains("/encoded%2fslash"));
-  assert!(!router.request_handler.routes.contains("/encoded/slash"));
+  assert!(router
+    .request_handler
+    .routes
+    .resolve("/encoded%2fslash")
+    .is_ok());
+  assert!(router
+    .request_handler
+    .routes
+    .resolve("/encoded/slash")
+    .is_err());
 }
 
 #[test]
