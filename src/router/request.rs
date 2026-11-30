@@ -7,7 +7,7 @@ use std::{
 use url::Url;
 
 /// Gemini limits a request URI to 1024 bytes, excluding its CRLF terminator.
-pub const MAX_REQUEST_URI_BYTES: usize = 1024;
+const MAX_REQUEST_URI_BYTES: usize = 1024;
 
 pub async fn read_request(
   stream: &mut TlsStream,

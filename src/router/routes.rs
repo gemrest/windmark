@@ -102,10 +102,7 @@ impl Routes {
     }
   }
 
-  pub fn at(
-    &self,
-    path: &str,
-  ) -> Result<MatchedRoute<'_>, matchit::MatchError> {
+  fn at(&self, path: &str) -> Result<MatchedRoute<'_>, matchit::MatchError> {
     let mut offsets = Vec::new();
     let mut lookup = normalize_path(path, Some(&mut offsets));
     let original_position = |lookup_position: usize| {

@@ -475,10 +475,6 @@ impl Router {
   /// with hooks that run during a request's lifecycle. Stateful modules retain
   /// state between hook calls.
   ///
-  /// # Panics
-  ///
-  /// May panic if the stateful module cannot be attached.
-  ///
   /// # Examples
   ///
   /// ```rust
@@ -522,10 +518,6 @@ impl Router {
   /// full access to it during attachment. Third parties can provide modules
   /// with hooks that run during a request's lifecycle. Stateful modules retain
   /// state between hook calls.
-  ///
-  /// # Panics
-  ///
-  /// May panic if the stateful module cannot be attached.
   ///
   /// # Examples
   ///

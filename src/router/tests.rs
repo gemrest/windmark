@@ -106,7 +106,7 @@ fn case_insensitive_routes_preserve_parameter_names_and_values() {
   let matched = router
     .request_handler
     .routes
-    .at("/uSeRs/ÄLICE/fIlEs/Photo%2FOne.PNG")
+    .resolve("/uSeRs/ÄLICE/fIlEs/Photo%2FOne.PNG")
     .unwrap();
 
   assert_eq!(matched.parameters.get("Name"), Some("ÄLICE"));
@@ -123,11 +123,11 @@ fn case_insensitive_routes_preserve_static_priority_and_inline_parameters() {
   router.mount("/Users/Me", |_| Response::success("profile"));
   router.mount("/Files/Prefix{Name}", |_| Response::success("file"));
 
-  let profile = router.request_handler.routes.at("/users/ME").unwrap();
+  let profile = router.request_handler.routes.resolve("/users/ME").unwrap();
   let file = router
     .request_handler
     .routes
-    .at("/FILES/prefixREPORT.PDF")
+    .resolve("/FILES/prefixREPORT.PDF")
     .unwrap();
 
   assert!(profile.parameters.is_empty());
@@ -167,7 +167,7 @@ fn literal_colons_and_escaped_braces_mount_as_static_text() {
   let matched = router
     .request_handler
     .routes
-    .at("/literal/{braces}/ÄLICE.gmi")
+    .resolve("/literal/{braces}/ÄLICE.gmi")
     .unwrap();
 
   assert!(router.request_handler.routes.contains("/TIME/12:30"));
@@ -181,7 +181,11 @@ fn case_insensitive_routes_restore_repeated_values_from_their_own_positions() {
   router.mount("/Same/{First}/{Second}", |_| Response::success("pair"));
   router.add_options(&[AllowCaseInsensitiveLookup]);
 
-  let matched = router.request_handler.routes.at("/same/SAME/SaMe").unwrap();
+  let matched = router
+    .request_handler
+    .routes
+    .resolve("/same/SAME/SaMe")
+    .unwrap();
 
   assert_eq!(matched.parameters.get("First"), Some("SAME"));
   assert_eq!(matched.parameters.get("Second"), Some("SaMe"));
@@ -261,7 +265,11 @@ fn mounting_case_conflicts_preserves_existing_routes() {
 
   assert!(result.is_err());
 
-  let matched = router.request_handler.routes.at("/USERS/Alice").unwrap();
+  let matched = router
+    .request_handler
+    .routes
+    .resolve("/USERS/Alice")
+    .unwrap();
 
   assert_eq!(matched.parameters.get("Name"), Some("Alice"));
   assert_eq!(matched.parameters.get("Other"), None);
@@ -411,7 +419,7 @@ fn percent_equivalent_routes_preserve_original_captures_and_reserved_escapes() {
     "/caf%c3%a9/%7euser/%41lice/Photo%2fone.PNG",
     "/caf%C3%A9/~user/%41lice/Photo%2fone.PNG",
   ] {
-    let matched = router.request_handler.routes.at(path).unwrap();
+    let matched = router.request_handler.routes.resolve(path).unwrap();
 
     assert_eq!(matched.parameters.get("Name"), Some("%41lice"));
     assert_eq!(matched.parameters.get("Rest"), Some("Photo%2fone.PNG"));
@@ -422,7 +430,7 @@ fn percent_equivalent_routes_preserve_original_captures_and_reserved_escapes() {
   let matched = router
     .request_handler
     .routes
-    .at("/CAF%c3%a9/%7EUSER/%41LiCe/Ä%2fOne")
+    .resolve("/CAF%c3%a9/%7EUSER/%41LiCe/Ä%2fOne")
     .unwrap();
 
   assert_eq!(matched.parameters.get("Name"), Some("%41LiCe"));
@@ -431,7 +439,7 @@ fn percent_equivalent_routes_preserve_original_captures_and_reserved_escapes() {
   assert!(router
     .request_handler
     .routes
-    .at("/CAF%C3%A9/~USER/Alice/file")
+    .resolve("/CAF%C3%A9/~USER/Alice/file")
     .is_err());
 }
 

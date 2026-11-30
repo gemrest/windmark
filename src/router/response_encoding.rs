@@ -56,7 +56,7 @@ pub fn render_footer(
     .join("\n")
 }
 
-pub fn serialize_response(
+fn serialize_response(
   content: Response,
   status_line: &str,
   header: &str,
@@ -74,7 +74,7 @@ pub fn serialize_response(
   response
 }
 
-pub fn status_line(
+fn status_line(
   content: &Response,
   default_character_set: &str,
   default_languages: &str,
