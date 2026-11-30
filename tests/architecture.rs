@@ -87,3 +87,31 @@ fn every_example_is_documented() {
     );
   }
 }
+
+fn pinned_value<'source>(source: &'source str, prefix: &str) -> &'source str {
+  source
+    .lines()
+    .find_map(|line| line.trim().strip_prefix(prefix))
+    .unwrap_or_else(|| panic!("no line starts with `{prefix}`"))
+    .trim()
+    .trim_matches('"')
+}
+
+#[test]
+fn local_and_continuous_integration_toolchains_agree() {
+  let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+  let justfile = fs::read_to_string(root.join("justfile")).unwrap();
+  let workflow =
+    fs::read_to_string(root.join(".github/workflows/check.yaml")).unwrap();
+
+  for (recipe_variable, workflow_variable) in [
+    ("rustfmt-toolchain :=", "RUSTFMT_TOOLCHAIN:"),
+    ("rust-toolchain :=", "RUST_TOOLCHAIN:"),
+  ] {
+    assert_eq!(
+      pinned_value(&justfile, recipe_variable),
+      pinned_value(&workflow, workflow_variable),
+      "the justfile and CI pin different toolchains",
+    );
+  }
+}

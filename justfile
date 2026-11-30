@@ -3,7 +3,10 @@ import? 'cargo.just'
 set allow-duplicate-recipes := true
 
 default-features := "--features=auto-deduce-mime,"
+# Keep these pins in step with the CI workflow; tests/architecture.rs checks
+# them.
 rustfmt-toolchain := "nightly-2026-05-25"
+rust-toolchain := "1.95.0"
 
 default:
   @just --list
@@ -13,13 +16,13 @@ fetch:
 
 # `cargo fmt` resolves `rustfmt` via PATH, so prepend the pinned nightly
 # toolchain's bin to reach nightly rustfmt (the unstable rustfmt.toml options
-# need it). Keep the pin in step with the format job in CI.
+# need it).
 fmt:
   PATH="$(dirname "$(rustup which --toolchain {{ rustfmt-toolchain }} rustfmt)"):$PATH" cargo fmt
 
 [private]
 generic-task task async-feature:
-  PATH="$(dirname "$(rustup which --toolchain nightly rustc)"):$PATH" \
+  PATH="$(dirname "$(rustup which --toolchain {{ rust-toolchain }} rustc)"):$PATH" \
     cargo {{ task }} --no-default-features \
     {{ default-features }}{{ async-feature }}
 
