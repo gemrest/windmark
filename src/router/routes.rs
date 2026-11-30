@@ -22,20 +22,49 @@ impl Routes {
     handler: Arc<dyn RouteResponse>,
   ) -> Result<(), matchit::InsertError> {
     let path = normalize_pattern(path);
-    // `matchit` changes its tree before it detects a conflict, so insert into a
-    // copy and keep it only once both tables accept the route.
-    let mut folded = self.folded.clone();
+    let inserted = self.insert_into_tables(&path, &handler);
 
-    if let Some(routes) = &mut folded {
-      routes.insert(fold_pattern(&path), handler.clone())?;
+    if inserted.is_ok() {
+      self.registrations.push((path, handler));
+    } else {
+      self.rebuild_tables();
     }
 
-    self.exact.insert(path.clone(), handler.clone())?;
-    self.registrations.push((path, handler));
+    inserted
+  }
 
-    self.folded = folded;
+  fn insert_into_tables(
+    &mut self,
+    path: &str,
+    handler: &Arc<dyn RouteResponse>,
+  ) -> Result<(), matchit::InsertError> {
+    if let Some(routes) = &mut self.folded {
+      routes.insert(fold_pattern(path), handler.clone())?;
+    }
 
-    Ok(())
+    self.exact.insert(path.to_owned(), handler.clone())
+  }
+
+  /// `matchit` changes its tree before it detects an error, so a failed insert
+  /// rebuilds both tables from the routes they accepted, in the same order.
+  fn rebuild_tables(&mut self) {
+    let case_insensitive = self.folded.is_some();
+
+    self.exact = matchit::Router::new();
+    self.folded = None;
+
+    for (path, handler) in &self.registrations {
+      self
+        .exact
+        .insert(path.clone(), handler.clone())
+        .expect("accepted routes insert again in their original order");
+    }
+
+    if case_insensitive {
+      self
+        .enable_case_insensitive()
+        .expect("accepted routes fold again in their original order");
+    }
   }
 
   pub fn enable_case_insensitive(

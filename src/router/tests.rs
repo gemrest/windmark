@@ -524,7 +524,14 @@ fn failed_case_insensitive_mounts_leave_existing_routes_matching() {
   }));
 
   assert!(conflict.is_err());
-  assert!(router.request_handler.routes.resolve("/x.a/b").is_ok());
+
+  let route_table = &router.request_handler.routes;
+  let matched = route_table.resolve("/x.a/b").unwrap();
+
+  assert_eq!(
+    route_table.pattern_of(matched.handler),
+    Some("/{section}/{page}")
+  );
 }
 
 #[test]
@@ -539,4 +546,16 @@ fn invalid_case_insensitive_mounts_leave_later_mounts_valid() {
 
   assert!(invalid.is_err());
   router.mount("/A{x}/A{y}/{z}A", |_| Response::success("valid"));
+}
+
+#[test]
+fn invalid_mounts_leave_later_mounts_valid() {
+  let mut router = Router::new();
+  let invalid = catch_unwind(AssertUnwindSafe(|| {
+    router.mount("/{x}a/{*rest}/{y}", |_| Response::success("invalid"));
+  }));
+
+  assert!(invalid.is_err());
+  router.mount("/a{x}/a{y}/{z}a", |_| Response::success("valid"));
+  assert!(router.request_handler.routes.resolve("/ab/ac/da").is_ok());
 }
