@@ -1,15 +1,13 @@
-use crate::{
-  context::Parameters,
-  handler::RouteResponse,
-  router_option::RouterOption,
-};
-use std::{borrow::Cow, collections::HashSet, sync::Arc};
+use crate::{context::Parameters, handler::RouteResponse};
+use std::{borrow::Cow, sync::Arc};
 
 #[derive(Clone, Default)]
 pub(super) struct Routes {
-  exact:         matchit::Router<Arc<dyn RouteResponse>>,
-  folded:        Option<matchit::Router<Arc<dyn RouteResponse>>>,
+  exact: matchit::Router<Arc<dyn RouteResponse>>,
+  folded: Option<matchit::Router<Arc<dyn RouteResponse>>>,
   registrations: Vec<(String, Arc<dyn RouteResponse>)>,
+  pub remove_extra_trailing_slash: bool,
+  pub add_missing_trailing_slash: bool,
 }
 
 pub(super) struct MatchedRoute<'router> {
@@ -69,6 +67,42 @@ impl Routes {
     )
   }
 
+  /// Match `request_path`, applying an enabled trailing-slash fix only when
+  /// the exact path has no route and the fixed path does.
+  pub fn resolve(
+    &self,
+    request_path: &str,
+  ) -> Result<MatchedRoute<'_>, matchit::MatchError> {
+    self.at(&self.lookup_path(request_path))
+  }
+
+  /// Return the path a request is matched against. An exact match always
+  /// takes precedence over a trailing-slash fix.
+  pub fn lookup_path<'path>(
+    &self,
+    request_path: &'path str,
+  ) -> Cow<'path, str> {
+    if self.contains(request_path) {
+      return Cow::Borrowed(request_path);
+    }
+
+    let fixed_path = if self.remove_extra_trailing_slash
+      && request_path.ends_with('/')
+      && request_path != "/"
+    {
+      Some(request_path.trim_end_matches('/').to_owned())
+    } else if self.add_missing_trailing_slash && !request_path.ends_with('/') {
+      Some(format!("{request_path}/"))
+    } else {
+      None
+    };
+
+    match fixed_path {
+      Some(fixed_path) if self.contains(&fixed_path) => Cow::Owned(fixed_path),
+      _ => Cow::Borrowed(request_path),
+    }
+  }
+
   pub fn at(
     &self,
     path: &str,
@@ -94,45 +128,6 @@ impl Routes {
       ),
     })
   }
-}
-
-/// Resolve which path an incoming request should be matched against, applying
-/// the configured path-fixing `options`.
-///
-/// `route_exists` probes whether a candidate path resolves to a mounted route,
-/// letting the trailing-slash fixes fall back gracefully when their target
-/// route is absent. An exact match always takes precedence over any fix.
-pub(super) fn resolve_lookup_path(
-  options: &HashSet<RouterOption>,
-  request_path: &str,
-  route_exists: impl Fn(&str) -> bool,
-) -> String {
-  let path = request_path.to_owned();
-
-  if route_exists(&path) {
-    return path;
-  }
-
-  if options.contains(&RouterOption::RemoveExtraTrailingSlash)
-    && path.ends_with('/')
-    && path != "/"
-  {
-    let trimmed = path.trim_end_matches('/');
-
-    if route_exists(trimmed) {
-      return trimmed.to_string();
-    }
-  } else if options.contains(&RouterOption::AddMissingTrailingSlash)
-    && !path.ends_with('/')
-  {
-    let path_with_slash = format!("{path}/");
-
-    if route_exists(&path_with_slash) {
-      return path_with_slash;
-    }
-  }
-
-  path
 }
 
 /// Rewrite segments written in the `:name` and `*name` parameter syntax of

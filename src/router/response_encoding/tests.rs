@@ -3,14 +3,18 @@ use crate::{
   context::{Parameters, RouteContext},
   handler::Partial,
   response::Response,
-  router::{request::parse_uri, Router},
+  router::Router,
 };
 use std::sync::{Arc, Mutex};
 
 fn default_status_line(response: &Response) -> Result<String, &'static str> {
   let router = Router::default();
 
-  status_line(response, &router.character_set, &router.languages.join(","))
+  status_line(
+    response,
+    &router.handler.character_set,
+    &router.handler.languages,
+  )
 }
 
 #[test]
@@ -211,8 +215,6 @@ fn redirects_validate_the_first_path_segment_without_restricting_schemes() {
       "{target}"
     );
   }
-
-  assert!(parse_uri("http:/user@example.org/").is_err());
 }
 
 #[test]

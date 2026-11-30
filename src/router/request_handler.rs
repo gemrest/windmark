@@ -1,51 +1,44 @@
 use super::{
   connection_limits::ConnectionLimits,
   modules::{HookPhase, ModuleRegistry},
+  partials::PartialRegistry,
   request::read_request,
   response_encoding::{encode_response, render_footer, render_header},
-  routes::{resolve_lookup_path, Routes},
-  Router,
+  routes::Routes,
 };
 use crate::{
   context::{ErrorContext, HookContext, RouteContext},
-  handler::{ErrorResponse, Partial, PostRouteHook, PreRouteHook},
-  router_option::RouterOption,
+  handler::{ErrorResponse, PostRouteHook, PreRouteHook},
+  response::Response,
   runtime::{with_timeout, AsyncWriteExt, TlsStream},
 };
-use std::{collections::HashSet, error::Error, io::ErrorKind, sync::Arc};
+use std::{error::Error, io::ErrorKind, sync::Arc};
 
-/// A request handler is the snapshot of router configuration that a bound
-/// server uses to answer each request.
+/// A request handler holds the settings that shape each response. A router
+/// edits its handler; binding a server takes a snapshot of it.
+#[derive(Clone)]
 pub struct RequestHandler {
-  routes:                 Routes,
-  error_handler:          Arc<dyn ErrorResponse>,
-  headers:                Arc<[Arc<dyn Partial>]>,
-  footers:                Arc<[Arc<dyn Partial>]>,
-  pre_route_callback:     Arc<dyn PreRouteHook>,
-  post_route_callback:    Arc<dyn PostRouteHook>,
-  character_set:          String,
-  languages_joined:       String,
-  modules:                ModuleRegistry,
-  trailing_slash_options: HashSet<RouterOption>,
-  pub connection_limits:  ConnectionLimits,
+  pub routes:              Routes,
+  pub error_handler:       Arc<dyn ErrorResponse>,
+  pub headers:             PartialRegistry,
+  pub footers:             PartialRegistry,
+  pub pre_route_callback:  Arc<dyn PreRouteHook>,
+  pub post_route_callback: Arc<dyn PostRouteHook>,
+  pub character_set:       String,
+  /// The default languages, comma-separated as the `lang` parameter wants.
+  pub languages:           String,
+  pub modules:             ModuleRegistry,
+  pub connection_limits:   ConnectionLimits,
 }
 
 impl RequestHandler {
-  /// Capture `router`'s configuration. Module registrations stay shared with
-  /// the router.
-  pub fn snapshot(router: &Router) -> Self {
+  /// Copy these settings for a server. Partials added afterwards stay with
+  /// the router; module registrations remain shared.
+  pub fn snapshot(&self) -> Self {
     Self {
-      routes:                 router.routes.clone(),
-      error_handler:          router.error_handler.clone(),
-      headers:                router.headers.snapshot(),
-      footers:                router.footers.snapshot(),
-      pre_route_callback:     router.pre_route_callback.clone(),
-      post_route_callback:    router.post_route_callback.clone(),
-      character_set:          router.character_set.clone(),
-      languages_joined:       router.languages.join(","),
-      modules:                router.modules.clone(),
-      trailing_slash_options: router.trailing_slash_options.clone(),
-      connection_limits:      router.connection_limits,
+      headers: self.headers.detached(),
+      footers: self.footers.detached(),
+      ..self.clone()
     }
   }
 
@@ -67,12 +60,7 @@ impl RequestHandler {
       }
       Err(error) => return Err(error.into()),
     };
-    let route_path = resolve_lookup_path(
-      &self.trailing_slash_options,
-      url.path(),
-      |candidate| self.routes.contains(candidate),
-    );
-    let route = self.routes.at(&route_path);
+    let route = self.routes.resolve(url.path());
     let peer_address = stream.get_ref().peer_addr().ok();
     let peer_certificate = stream.ssl().peer_certificate();
     let hook_context = HookContext {
@@ -92,8 +80,8 @@ impl RequestHandler {
         parameters: route.parameters,
         certificate: peer_certificate,
       };
-      let header = render_header(&self.headers, &route_context);
-      let footer = render_footer(&self.footers, &route_context);
+      let header = render_header(&self.headers.current(), &route_context);
+      let footer = render_footer(&self.footers.current(), &route_context);
 
       (route.value.call(route_context).await, header, footer)
     } else {
@@ -116,7 +104,7 @@ impl RequestHandler {
     let response = encode_response(
       content,
       &self.character_set,
-      &self.languages_joined,
+      &self.languages,
       &header,
       &footer,
     );
@@ -136,5 +124,30 @@ impl RequestHandler {
     .await??;
 
     Ok(())
+  }
+}
+
+impl Default for RequestHandler {
+  fn default() -> Self {
+    Self {
+      routes:              Routes::default(),
+      error_handler:       Arc::new(|_| {
+        async {
+          Response::not_found(
+            "This capsule has not implemented an error handler...",
+          )
+        }
+      }),
+      headers:             PartialRegistry::default(),
+      footers:             PartialRegistry::default(),
+      pre_route_callback:  Arc::new((|_| {}) as fn(&HookContext)),
+      post_route_callback: Arc::new(
+        (|_, _: &mut Response| {}) as fn(&HookContext, &mut Response),
+      ),
+      character_set:       "utf-8".to_string(),
+      languages:           "en".to_string(),
+      modules:             ModuleRegistry::default(),
+      connection_limits:   ConnectionLimits::default(),
+    }
   }
 }

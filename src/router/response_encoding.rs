@@ -112,8 +112,7 @@ pub fn status_line(
     return Err("input prompts and redirect targets must not be empty");
   }
 
-  if matches!(status, 30 | 31) && !super::request::valid_uri_reference(metadata)
-  {
+  if matches!(status, 30 | 31) && !super::uri::valid_uri_reference(metadata) {
     return Err("invalid redirect URI reference");
   }
 

@@ -1,13 +1,13 @@
 use crate::{
-  context::{ErrorContext, HookContext, RouteContext},
-  handler::{ErrorResponse, Partial, PostRouteHook, PreRouteHook},
+  context::{ErrorContext, RouteContext},
+  handler::{Partial, PostRouteHook, PreRouteHook},
   module::{AsyncModule, Module},
   response::Response,
   router_option::RouterOption,
   runtime::TcpListener,
 };
 use openssl::ssl::SslAcceptor;
-use std::{collections::HashSet, error::Error, future::IntoFuture, sync::Arc};
+use std::{error::Error, future::IntoFuture, sync::Arc};
 
 mod connection_limits;
 mod connections;
@@ -19,12 +19,10 @@ mod response_encoding;
 mod routes;
 mod server;
 mod tls;
+mod uri;
 
 pub use connection_limits::ConnectionLimits;
-use modules::ModuleRegistry;
-use partials::PartialRegistry;
 use request_handler::RequestHandler;
-use routes::Routes;
 pub use server::Server;
 use tls::{PemSource, TlsConfiguration};
 
@@ -35,20 +33,10 @@ use tls::{PemSource, TlsConfiguration};
 /// percent-encoded. Other schemes remain available to proxy handlers.
 #[derive(Clone)]
 pub struct Router {
-  routes:                 Routes,
-  error_handler:          Arc<dyn ErrorResponse>,
-  tls:                    TlsConfiguration,
-  headers:                PartialRegistry,
-  footers:                PartialRegistry,
-  pre_route_callback:     Arc<dyn PreRouteHook>,
-  post_route_callback:    Arc<dyn PostRouteHook>,
-  character_set:          String,
-  languages:              Vec<String>,
-  port:                   u16,
-  modules:                ModuleRegistry,
-  trailing_slash_options: HashSet<RouterOption>,
-  listener_address:       String,
-  connection_limits:      ConnectionLimits,
+  handler:          RequestHandler,
+  tls:              TlsConfiguration,
+  port:             u16,
+  listener_address: String,
 }
 
 impl Router {
@@ -181,6 +169,7 @@ impl Router {
     }
 
     self
+      .handler
       .routes
       .insert(
         &route,
@@ -209,7 +198,7 @@ impl Router {
     R: IntoFuture<Output = Response> + Send + 'static,
     <R as IntoFuture>::IntoFuture: Send,
   {
-    self.error_handler =
+    self.handler.error_handler =
       Arc::new(move |context| handler(context).into_future());
 
     self
@@ -227,7 +216,7 @@ impl Router {
   /// );
   /// ```
   pub fn add_header(&mut self, handler: impl Partial + 'static) -> &mut Self {
-    self.headers.add(handler);
+    self.handler.headers.add(handler);
 
     self
   }
@@ -244,7 +233,7 @@ impl Router {
   /// );
   /// ```
   pub fn add_footer(&mut self, handler: impl Partial + 'static) -> &mut Self {
-    self.footers.add(handler);
+    self.handler.footers.add(handler);
 
     self
   }
@@ -254,9 +243,10 @@ impl Router {
   /// Under the default Tokio runtime, the server runs until it receives an
   /// interrupt (Ctrl+C / SIGINT), at which point it stops accepting new
   /// connections and drains for the configured period before returning. The
-  /// default drain period is zero. The `async-std` runtime runs until the
-  /// process is terminated; use `run_until` for application-controlled
-  /// shutdown.
+  /// default drain period is zero. If the interrupt handler cannot be
+  /// installed, the error is logged and the server runs until the process
+  /// terminates, as it does under `async-std`. Use `run_until` for
+  /// application-controlled shutdown.
   ///
   /// # Examples
   ///
@@ -293,7 +283,7 @@ impl Router {
     &mut self,
     limits: ConnectionLimits,
   ) -> &mut Self {
-    self.connection_limits = limits;
+    self.handler.connection_limits = limits;
 
     self
   }
@@ -337,7 +327,7 @@ impl Router {
     let listener =
       TcpListener::bind(format!("{}:{}", self.listener_address, self.port))
         .await?;
-    let handler = Arc::new(RequestHandler::snapshot(self));
+    let handler = Arc::new(self.handler.snapshot());
 
     Ok(Server {
       listener,
@@ -395,7 +385,7 @@ impl Router {
     &mut self,
     callback: impl PreRouteHook + 'static,
   ) -> &mut Self {
-    self.pre_route_callback = Arc::new(callback);
+    self.handler.pre_route_callback = Arc::new(callback);
 
     self
   }
@@ -422,7 +412,7 @@ impl Router {
     &mut self,
     callback: impl PostRouteHook + 'static,
   ) -> &mut Self {
-    self.post_route_callback = Arc::new(callback);
+    self.handler.post_route_callback = Arc::new(callback);
 
     self
   }
@@ -521,7 +511,7 @@ impl Router {
     mut module: impl AsyncModule + 'static,
   ) -> &mut Self {
     module.on_attach(self).await;
-    self.modules.register_async(module).await;
+    self.handler.modules.register_async(module).await;
 
     self
   }
@@ -562,7 +552,7 @@ impl Router {
   /// `examples/stateful_module.rs` implements every hook.
   pub fn attach(&mut self, mut module: impl Module + 'static) -> &mut Self {
     module.on_attach(self);
-    self.modules.register(module);
+    self.handler.modules.register(module);
 
     self
   }
@@ -585,7 +575,7 @@ impl Router {
     &mut self,
     character_set: impl Into<String> + AsRef<str>,
   ) -> &mut Self {
-    self.character_set = character_set.into();
+    self.handler.character_set = character_set.into();
 
     self
   }
@@ -604,11 +594,12 @@ impl Router {
   /// ```
   pub fn set_languages<S>(&mut self, language: impl AsRef<[S]>) -> &mut Self
   where S: Into<String> + AsRef<str> {
-    self.languages = language
+    self.handler.languages = language
       .as_ref()
       .iter()
-      .map(|s| s.as_ref().to_string())
-      .collect::<Vec<String>>();
+      .map(AsRef::as_ref)
+      .collect::<Vec<&str>>()
+      .join(",");
 
     self
   }
@@ -671,7 +662,7 @@ impl Router {
   pub fn toggle_options(&mut self, options: &[RouterOption]) -> &mut Self {
     for option in options {
       if *option == RouterOption::AllowConcurrentModules {
-        self.modules.toggle_concurrent();
+        self.handler.modules.toggle_concurrent();
       } else {
         self.set_option(*option, !self.is_option_enabled(*option));
       }
@@ -698,16 +689,20 @@ impl Router {
     self
   }
 
-  /// Each option's state lives with the component it configures, so this
-  /// match is the only place that maps an option to its owner.
+  /// Each option's state lives with the component it configures, and this
+  /// match and `set_option` map options to their owners. `toggle_options`
+  /// flips module concurrency atomically instead, because router clones
+  /// share it.
   fn is_option_enabled(&self, option: RouterOption) -> bool {
     match option {
       RouterOption::AllowCaseInsensitiveLookup =>
-        self.routes.is_case_insensitive(),
-      RouterOption::AllowConcurrentModules => self.modules.is_concurrent(),
-      RouterOption::RemoveExtraTrailingSlash
-      | RouterOption::AddMissingTrailingSlash =>
-        self.trailing_slash_options.contains(&option),
+        self.handler.routes.is_case_insensitive(),
+      RouterOption::AllowConcurrentModules =>
+        self.handler.modules.is_concurrent(),
+      RouterOption::RemoveExtraTrailingSlash =>
+        self.handler.routes.remove_extra_trailing_slash,
+      RouterOption::AddMissingTrailingSlash =>
+        self.handler.routes.add_missing_trailing_slash,
     }
   }
 
@@ -715,20 +710,18 @@ impl Router {
     match option {
       RouterOption::AllowCaseInsensitiveLookup if enabled =>
         self
+          .handler
           .routes
           .enable_case_insensitive()
           .expect("routes conflict under case-insensitive matching"),
       RouterOption::AllowCaseInsensitiveLookup =>
-        self.routes.disable_case_insensitive(),
+        self.handler.routes.disable_case_insensitive(),
       RouterOption::AllowConcurrentModules =>
-        self.modules.set_concurrent(enabled),
-      RouterOption::RemoveExtraTrailingSlash
-      | RouterOption::AddMissingTrailingSlash =>
-        if enabled {
-          self.trailing_slash_options.insert(option);
-        } else {
-          self.trailing_slash_options.remove(&option);
-        },
+        self.handler.modules.set_concurrent(enabled),
+      RouterOption::RemoveExtraTrailingSlash =>
+        self.handler.routes.remove_extra_trailing_slash = enabled,
+      RouterOption::AddMissingTrailingSlash =>
+        self.handler.routes.add_missing_trailing_slash = enabled,
     }
   }
 
@@ -754,28 +747,10 @@ impl Router {
 impl Default for Router {
   fn default() -> Self {
     Self {
-      routes:                 Routes::default(),
-      error_handler:          Arc::new(|_| {
-        async {
-          Response::not_found(
-            "This capsule has not implemented an error handler...",
-          )
-        }
-      }),
-      tls:                    TlsConfiguration::default(),
-      headers:                PartialRegistry::default(),
-      footers:                PartialRegistry::default(),
-      pre_route_callback:     Arc::new((|_| {}) as fn(&HookContext)),
-      post_route_callback:    Arc::new(
-        (|_, _: &mut Response| {}) as fn(&HookContext, &mut Response),
-      ),
-      character_set:          "utf-8".to_string(),
-      languages:              vec!["en".to_string()],
-      port:                   1965,
-      modules:                ModuleRegistry::default(),
-      trailing_slash_options: HashSet::new(),
-      listener_address:       "0.0.0.0".to_string(),
-      connection_limits:      ConnectionLimits::default(),
+      handler:          RequestHandler::default(),
+      tls:              TlsConfiguration::default(),
+      port:             1965,
+      listener_address: "0.0.0.0".to_string(),
     }
   }
 }
