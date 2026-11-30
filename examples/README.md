@@ -136,3 +136,10 @@ Unlike a `Module`, a stateless module is not encapsulated into a `struct`, but i
 Stateless modules are able to emulate stateful modules employing `static` variables. The earliest Windmark modules (add-ons) were made this way.
 
 The only requirement of a module is to implement the signature of a stateless module: `FnMut(&mut Router) -> ()`.
+
+## [Struct Router](./struct_router.rs)
+
+`cargo run --example struct_router`
+
+Demonstrates a struct-based router built with Rossweisse's `#[router]` and
+`#[route]` attributes, including `#[route(index)]` to mount a method at `/`.

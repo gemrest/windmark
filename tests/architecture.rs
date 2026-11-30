@@ -72,3 +72,18 @@ fn dependencies_are_imported_explicitly() {
     );
   }
 }
+
+#[test]
+fn every_example_is_documented() {
+  let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+  let readme = fs::read_to_string(examples.join("README.md")).unwrap();
+
+  for example in source_files(&examples) {
+    let file_name = example.file_name().unwrap().to_string_lossy();
+
+    assert!(
+      readme.contains(&format!("](./{file_name})")),
+      "examples/README.md has no section linking to {file_name}",
+    );
+  }
+}
