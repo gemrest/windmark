@@ -30,6 +30,5 @@ pub mod response;
 pub mod router;
 pub mod router_option;
 mod runtime;
-pub mod utilities;
 
 pub use runtime::main;

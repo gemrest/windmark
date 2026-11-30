@@ -345,3 +345,16 @@ fn the_route_matcher_stays_an_implementation_detail() {
     );
   }
 }
+
+#[test]
+fn no_module_is_a_catch_all() {
+  for (path, _) in library_sources() {
+    let module = Path::new(&path).file_stem().unwrap().to_string_lossy();
+
+    assert!(
+      !["utilities", "utils", "helpers", "common", "misc"]
+        .contains(&module.as_ref()),
+      "{path} is a catch-all module; name modules for their responsibility",
+    );
+  }
+}

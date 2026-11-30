@@ -10,7 +10,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .mount("/query", |context: windmark::context::RouteContext| {
       Response::success(format!(
         "You provided the following queries: '{:?}'",
-        windmark::utilities::queries_from_url(&context.url)
+        windmark::context::queries_from_url(&context.url)
       ))
     })
     .run()
