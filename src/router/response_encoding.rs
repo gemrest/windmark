@@ -241,3 +241,6 @@ fn mime_parameter(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('\"', "\\\""))
   }
 }
+
+#[cfg(test)]
+mod tests;
