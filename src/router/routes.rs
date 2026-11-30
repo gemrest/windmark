@@ -22,6 +22,8 @@ impl Routes {
     handler: Arc<dyn RouteResponse>,
   ) -> Result<(), matchit::InsertError> {
     let path = normalize_pattern(path);
+    // `matchit` changes its tree before it detects a conflict, so insert into a
+    // copy and keep it only once both tables accept the route.
     let mut folded = self.folded.clone();
 
     if let Some(routes) = &mut folded {

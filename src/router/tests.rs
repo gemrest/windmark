@@ -509,3 +509,34 @@ fn bound_servers_can_be_spawned_onto_a_runtime() {
     spawnable(server.run());
   }
 }
+
+#[test]
+fn failed_case_insensitive_mounts_leave_existing_routes_matching() {
+  let mut router = Router::new();
+
+  router.add_options(&[AllowCaseInsensitiveLookup]);
+  router.mount("/{section}/{page}", |_| Response::success("page"));
+  router.mount("/a", |_| Response::success("a"));
+  router.mount("/A/a{x}", |_| Response::success("ax"));
+
+  let conflict = catch_unwind(AssertUnwindSafe(|| {
+    router.mount("/{name}.A/b", |_| Response::success("conflict"));
+  }));
+
+  assert!(conflict.is_err());
+  assert!(router.request_handler.routes.resolve("/x.a/b").is_ok());
+}
+
+#[test]
+fn invalid_case_insensitive_mounts_leave_later_mounts_valid() {
+  let mut router = Router::new();
+
+  router.add_options(&[AllowCaseInsensitiveLookup]);
+
+  let invalid = catch_unwind(AssertUnwindSafe(|| {
+    router.mount("/{x}a/{*rest}/{y}", |_| Response::success("invalid"));
+  }));
+
+  assert!(invalid.is_err());
+  router.mount("/A{x}/A{y}/{z}A", |_| Response::success("valid"));
+}
