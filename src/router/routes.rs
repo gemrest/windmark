@@ -54,6 +54,8 @@ impl Routes {
 
   pub fn disable_case_insensitive(&mut self) { self.folded = None; }
 
+  pub const fn is_case_insensitive(&self) -> bool { self.folded.is_some() }
+
   pub fn contains(&self, path: &str) -> bool {
     let path = normalize_path(path, None);
 

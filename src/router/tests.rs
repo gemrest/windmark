@@ -14,6 +14,7 @@ use crate::{
     self,
     AddMissingTrailingSlash,
     AllowCaseInsensitiveLookup,
+    AllowConcurrentModules,
     RemoveExtraTrailingSlash,
   },
 };
@@ -335,6 +336,28 @@ fn case_insensitive_matching_can_be_disabled_reenabled_and_cloned() {
 }
 
 #[test]
+fn every_option_round_trips_through_add_toggle_and_remove() {
+  for option in [
+    RemoveExtraTrailingSlash,
+    AddMissingTrailingSlash,
+    AllowCaseInsensitiveLookup,
+    AllowConcurrentModules,
+  ] {
+    let mut router = Router::new();
+
+    assert!(!router.is_option_enabled(option), "{option:?}");
+    router.add_options(&[option]);
+    assert!(router.is_option_enabled(option), "{option:?}");
+    router.toggle_options(&[option]);
+    assert!(!router.is_option_enabled(option), "{option:?}");
+    router.toggle_options(&[option]);
+    assert!(router.is_option_enabled(option), "{option:?}");
+    router.remove_options(&[option]);
+    assert!(!router.is_option_enabled(option), "{option:?}");
+  }
+}
+
+#[test]
 fn enabling_case_insensitive_matching_rejects_existing_conflicts() {
   let mut router = Router::new();
 
@@ -346,7 +369,7 @@ fn enabling_case_insensitive_matching_rejects_existing_conflicts() {
   }));
 
   assert!(result.is_err());
-  assert!(!router.options.contains(&AllowCaseInsensitiveLookup));
+  assert!(!router.is_option_enabled(AllowCaseInsensitiveLookup));
   assert!(router.routes.contains("/Foo"));
   assert!(router.routes.contains("/foo"));
   assert!(!router.routes.contains("/FOO"));
@@ -380,10 +403,11 @@ fn trailing_slash_fixes_preserve_case_insensitive_parameters() {
   router.mount("/Users/{Name}/", |_| Response::success("user"));
   router.add_options(&[AllowCaseInsensitiveLookup, AddMissingTrailingSlash]);
 
-  let path =
-    resolve_lookup_path(&router.options, "/uSeRs/Alice", |candidate| {
-      router.routes.contains(candidate)
-    });
+  let path = resolve_lookup_path(
+    &router.trailing_slash_options,
+    "/uSeRs/Alice",
+    |candidate| router.routes.contains(candidate),
+  );
   let matched = router.routes.at(&path).unwrap();
 
   assert_eq!(path, "/uSeRs/Alice/");

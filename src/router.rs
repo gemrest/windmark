@@ -42,38 +42,38 @@ const MAX_REQUEST_URI_BYTES: usize = 1024;
 /// percent-encoded. Other schemes remain available to proxy handlers.
 #[derive(Clone)]
 pub struct Router {
-  routes:                Routes,
-  error_handler:         Arc<dyn ErrorResponse>,
-  private_key_file_name: String,
-  private_key_content:   Option<String>,
-  certificate_file_name: String,
-  certificate_content:   Option<String>,
-  headers:               Arc<Mutex<Vec<Arc<dyn Partial>>>>,
-  footers:               Arc<Mutex<Vec<Arc<dyn Partial>>>>,
-  ssl_acceptor:          Option<Arc<SslAcceptor>>,
-  pre_route_callback:    Arc<dyn PreRouteHook>,
-  post_route_callback:   Arc<dyn PostRouteHook>,
-  character_set:         String,
-  languages:             Vec<String>,
-  port:                  u16,
-  modules:               ModuleRegistry,
-  options:               HashSet<RouterOption>,
-  listener_address:      String,
-  connection_limits:     ConnectionLimits,
+  routes:                 Routes,
+  error_handler:          Arc<dyn ErrorResponse>,
+  private_key_file_name:  String,
+  private_key_content:    Option<String>,
+  certificate_file_name:  String,
+  certificate_content:    Option<String>,
+  headers:                Arc<Mutex<Vec<Arc<dyn Partial>>>>,
+  footers:                Arc<Mutex<Vec<Arc<dyn Partial>>>>,
+  ssl_acceptor:           Option<Arc<SslAcceptor>>,
+  pre_route_callback:     Arc<dyn PreRouteHook>,
+  post_route_callback:    Arc<dyn PostRouteHook>,
+  character_set:          String,
+  languages:              Vec<String>,
+  port:                   u16,
+  modules:                ModuleRegistry,
+  trailing_slash_options: HashSet<RouterOption>,
+  listener_address:       String,
+  connection_limits:      ConnectionLimits,
 }
 
 struct RequestHandler {
-  routes:              Routes,
-  error_handler:       Arc<dyn ErrorResponse>,
-  headers:             Arc<[Arc<dyn Partial>]>,
-  footers:             Arc<[Arc<dyn Partial>]>,
-  pre_route_callback:  Arc<dyn PreRouteHook>,
-  post_route_callback: Arc<dyn PostRouteHook>,
-  character_set:       String,
-  languages_joined:    String,
-  modules:             ModuleRegistry,
-  options:             HashSet<RouterOption>,
-  connection_limits:   ConnectionLimits,
+  routes:                 Routes,
+  error_handler:          Arc<dyn ErrorResponse>,
+  headers:                Arc<[Arc<dyn Partial>]>,
+  footers:                Arc<[Arc<dyn Partial>]>,
+  pre_route_callback:     Arc<dyn PreRouteHook>,
+  post_route_callback:    Arc<dyn PostRouteHook>,
+  character_set:          String,
+  languages_joined:       String,
+  modules:                ModuleRegistry,
+  trailing_slash_options: HashSet<RouterOption>,
+  connection_limits:      ConnectionLimits,
 }
 
 impl RequestHandler {
@@ -143,10 +143,11 @@ impl RequestHandler {
       url.set_path("/");
     }
 
-    let route_path =
-      resolve_lookup_path(&self.options, url.path(), |candidate| {
-        self.routes.contains(candidate)
-      });
+    let route_path = resolve_lookup_path(
+      &self.trailing_slash_options,
+      url.path(),
+      |candidate| self.routes.contains(candidate),
+    );
     let route = self.routes.at(&route_path);
     let peer_certificate = stream.ssl().peer_certificate();
     let hook_context = HookContext {
@@ -762,27 +763,27 @@ impl Router {
       TcpListener::bind(format!("{}:{}", self.listener_address, self.port))
         .await?;
     let handler = Arc::new(RequestHandler {
-      routes:              self.routes.clone(),
-      error_handler:       self.error_handler.clone(),
-      headers:             self
+      routes:                 self.routes.clone(),
+      error_handler:          self.error_handler.clone(),
+      headers:                self
         .headers
         .lock()
         .expect("headers lock poisoned")
         .clone()
         .into(),
-      footers:             self
+      footers:                self
         .footers
         .lock()
         .expect("footers lock poisoned")
         .clone()
         .into(),
-      pre_route_callback:  self.pre_route_callback.clone(),
-      post_route_callback: self.post_route_callback.clone(),
-      character_set:       self.character_set.clone(),
-      languages_joined:    self.languages.join(","),
-      modules:             self.modules.clone(),
-      options:             self.options.clone(),
-      connection_limits:   self.connection_limits,
+      pre_route_callback:     self.pre_route_callback.clone(),
+      post_route_callback:    self.post_route_callback.clone(),
+      character_set:          self.character_set.clone(),
+      languages_joined:       self.languages.join(","),
+      modules:                self.modules.clone(),
+      trailing_slash_options: self.trailing_slash_options.clone(),
+      connection_limits:      self.connection_limits,
     });
 
     Ok(Server {
@@ -1141,18 +1142,7 @@ impl Router {
   /// ```
   pub fn add_options(&mut self, options: &[RouterOption]) -> &mut Self {
     for option in options {
-      if *option == RouterOption::AllowCaseInsensitiveLookup {
-        self
-          .routes
-          .enable_case_insensitive()
-          .expect("routes conflict under case-insensitive matching");
-      }
-
-      if *option == RouterOption::AllowConcurrentModules {
-        self.modules.set_concurrent(true);
-      } else {
-        self.options.insert(*option);
-      }
+      self.set_option(*option, true);
     }
 
     self
@@ -1178,10 +1168,8 @@ impl Router {
     for option in options {
       if *option == RouterOption::AllowConcurrentModules {
         self.modules.toggle_concurrent();
-      } else if self.options.contains(option) {
-        self.remove_options(std::slice::from_ref(option));
       } else {
-        self.add_options(std::slice::from_ref(option));
+        self.set_option(*option, !self.is_option_enabled(*option));
       }
     }
 
@@ -1200,18 +1188,44 @@ impl Router {
   /// ```
   pub fn remove_options(&mut self, options: &[RouterOption]) -> &mut Self {
     for option in options {
-      if *option == RouterOption::AllowCaseInsensitiveLookup {
-        self.routes.disable_case_insensitive();
-      }
-
-      if *option == RouterOption::AllowConcurrentModules {
-        self.modules.set_concurrent(false);
-      } else {
-        self.options.remove(option);
-      }
+      self.set_option(*option, false);
     }
 
     self
+  }
+
+  /// Each option's state lives with the component it configures, so this
+  /// match is the only place that maps an option to its owner.
+  fn is_option_enabled(&self, option: RouterOption) -> bool {
+    match option {
+      RouterOption::AllowCaseInsensitiveLookup =>
+        self.routes.is_case_insensitive(),
+      RouterOption::AllowConcurrentModules => self.modules.is_concurrent(),
+      RouterOption::RemoveExtraTrailingSlash
+      | RouterOption::AddMissingTrailingSlash =>
+        self.trailing_slash_options.contains(&option),
+    }
+  }
+
+  fn set_option(&mut self, option: RouterOption, enabled: bool) {
+    match option {
+      RouterOption::AllowCaseInsensitiveLookup if enabled =>
+        self
+          .routes
+          .enable_case_insensitive()
+          .expect("routes conflict under case-insensitive matching"),
+      RouterOption::AllowCaseInsensitiveLookup =>
+        self.routes.disable_case_insensitive(),
+      RouterOption::AllowConcurrentModules =>
+        self.modules.set_concurrent(enabled),
+      RouterOption::RemoveExtraTrailingSlash
+      | RouterOption::AddMissingTrailingSlash =>
+        if enabled {
+          self.trailing_slash_options.insert(option);
+        } else {
+          self.trailing_slash_options.remove(&option);
+        },
+    }
   }
 
   /// Specify a custom listener address.
@@ -1236,32 +1250,32 @@ impl Router {
 impl Default for Router {
   fn default() -> Self {
     Self {
-      routes:                Routes::default(),
-      error_handler:         Arc::new(|_| {
+      routes:                 Routes::default(),
+      error_handler:          Arc::new(|_| {
         async {
           Response::not_found(
             "This capsule has not implemented an error handler...",
           )
         }
       }),
-      private_key_file_name: String::new(),
-      certificate_file_name: String::new(),
-      headers:               Arc::new(Mutex::new(vec![])),
-      footers:               Arc::new(Mutex::new(vec![])),
-      ssl_acceptor:          None,
-      pre_route_callback:    Arc::new((|_| {}) as fn(&HookContext)),
-      post_route_callback:   Arc::new(
+      private_key_file_name:  String::new(),
+      certificate_file_name:  String::new(),
+      headers:                Arc::new(Mutex::new(vec![])),
+      footers:                Arc::new(Mutex::new(vec![])),
+      ssl_acceptor:           None,
+      pre_route_callback:     Arc::new((|_| {}) as fn(&HookContext)),
+      post_route_callback:    Arc::new(
         (|_, _: &mut Response| {}) as fn(&HookContext, &mut Response),
       ),
-      character_set:         "utf-8".to_string(),
-      languages:             vec!["en".to_string()],
-      port:                  1965,
-      modules:               ModuleRegistry::default(),
-      options:               HashSet::new(),
-      private_key_content:   None,
-      certificate_content:   None,
-      listener_address:      "0.0.0.0".to_string(),
-      connection_limits:     ConnectionLimits::default(),
+      character_set:          "utf-8".to_string(),
+      languages:              vec!["en".to_string()],
+      port:                   1965,
+      modules:                ModuleRegistry::default(),
+      trailing_slash_options: HashSet::new(),
+      private_key_content:    None,
+      certificate_content:    None,
+      listener_address:       "0.0.0.0".to_string(),
+      connection_limits:      ConnectionLimits::default(),
     }
   }
 }
