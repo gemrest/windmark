@@ -2,15 +2,6 @@
 pub struct Parameters(Vec<(String, String)>);
 
 impl Parameters {
-  pub(crate) fn from_parameters(parameters: &matchit::Params<'_, '_>) -> Self {
-    Self(
-      parameters
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect(),
-    )
-  }
-
   pub(crate) fn from_lookup(
     parameters: &matchit::Params<'_, '_>,
     lookup: &str,

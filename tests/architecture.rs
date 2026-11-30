@@ -327,3 +327,21 @@ fn log_messages_never_include_request_data() {
     }
   }
 }
+
+#[test]
+fn the_route_matcher_stays_an_implementation_detail() {
+  for (path, source) in library_sources() {
+    if ["src/router/routes.rs", "src/context/parameters.rs"]
+      .contains(&path.as_str())
+      || is_unit_test_module(&path)
+    {
+      continue;
+    }
+
+    assert!(
+      !source.contains("matchit"),
+      "{path} names `matchit`; keep it inside `router::routes` so upgrades do \
+       not change the public API",
+    );
+  }
+}
