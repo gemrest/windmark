@@ -84,10 +84,19 @@ pub async fn shutdown(stream: &mut TlsStream) -> io::Result<()> {
 }
 
 /// Complete when the process receives an interrupt under Tokio. The
-/// async-std runtime has no signal support, so the future never completes.
+/// async-std runtime has no signal support, so the future never completes;
+/// neither does it under Tokio when the interrupt handler cannot be
+/// installed.
 pub async fn interrupt() {
   #[cfg(feature = "tokio")]
-  let _ = tokio::signal::ctrl_c().await;
-  #[cfg(feature = "async-std")]
+  if let Err(error) = tokio::signal::ctrl_c().await {
+    log::error!(
+      "cannot listen for interrupts, so the server runs until the process \
+       terminates: {error}"
+    );
+  } else {
+    return;
+  }
+
   std::future::pending::<()>().await;
 }
