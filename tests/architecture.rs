@@ -358,3 +358,21 @@ fn no_module_is_a_catch_all() {
     );
   }
 }
+
+#[test]
+fn declared_minimum_rust_versions_are_the_tested_toolchain() {
+  let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+  let workflow =
+    fs::read_to_string(root.join(".github/workflows/check.yaml")).unwrap();
+  let tested = pinned_value(&workflow, "RUST_TOOLCHAIN:");
+
+  for manifest in ["Cargo.toml", "rossweisse/Cargo.toml"] {
+    let source = fs::read_to_string(root.join(manifest)).unwrap();
+    let declared = pinned_value(&source, "rust-version =");
+
+    assert!(
+      tested == declared || tested.starts_with(&format!("{declared}.")),
+      "{manifest} declares Rust {declared}, but CI tests {tested}",
+    );
+  }
+}
