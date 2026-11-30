@@ -689,10 +689,6 @@ impl Router {
     self
   }
 
-  /// Each option's state lives with the component it configures, and this
-  /// match and `set_option` map options to their owners. `toggle_options`
-  /// flips module concurrency atomically instead, because router clones
-  /// share it.
   fn is_option_enabled(&self, option: RouterOption) -> bool {
     match option {
       RouterOption::AllowCaseInsensitiveLookup =>

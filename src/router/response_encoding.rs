@@ -1,5 +1,3 @@
-//! This module encodes a handler's response as Gemini wire bytes.
-
 use crate::{
   context::RouteContext,
   handler::Partial,
@@ -10,8 +8,6 @@ use std::{fmt::Write, sync::Arc};
 
 const ENCODING_FAILURE: &str = "The server could not encode the response";
 
-/// Encode `content` with its status line, replacing a response whose header
-/// cannot be encoded with a temporary failure.
 pub fn encode_response(
   content: Response,
   default_character_set: &str,
@@ -35,7 +31,6 @@ pub fn encode_response(
   serialize_response(content, &status_line, header, footer)
 }
 
-/// Render header partials, each on its own line.
 pub fn render_header(
   partials: &[Arc<dyn Partial>],
   context: &RouteContext,
@@ -79,7 +74,6 @@ pub fn serialize_response(
   response
 }
 
-/// Build a protocol-valid response header from the handler's response.
 pub fn status_line(
   content: &Response,
   default_character_set: &str,

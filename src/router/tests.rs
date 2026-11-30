@@ -11,7 +11,6 @@ use crate::{
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-/// Return the mounted pattern that `request_path` resolves to.
 fn matched_pattern(
   options: &[RouterOption],
   request_path: &str,
@@ -462,8 +461,6 @@ fn bound_servers_can_be_spawned_onto_a_runtime() {
   {
   }
 
-  // Binding first handles setup errors on the caller's task; the server's
-  // own future reports nothing, so it can move to any task.
   if let Some(server) = None::<super::Server> {
     spawnable(server.run());
   }

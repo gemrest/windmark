@@ -1,6 +1,3 @@
-//! This module is the only place that chooses between the Tokio and async-std
-//! runtimes; the rest of the crate uses the names it exports.
-
 #[cfg(feature = "async-std")]
 pub use async_std::main;
 #[cfg(feature = "async-std")]
@@ -26,8 +23,6 @@ pub type TlsStream = async_std_openssl::SslStream<TcpStream>;
 
 pub type TaskError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Await `future`, failing with `TimedOut` once `duration` elapses. `None`
-/// waits indefinitely.
 pub async fn with_timeout<F: Future>(
   duration: Option<Duration>,
   future: F,
@@ -45,7 +40,6 @@ pub async fn with_timeout<F: Future>(
   })
 }
 
-/// Run `task` on the runtime and return a future that completes with it.
 /// Dropping the returned future detaches the task rather than cancelling it.
 pub fn spawn(
   task: impl Future<Output = ()> + Send + 'static,
@@ -70,7 +64,6 @@ pub fn spawn(
   joined
 }
 
-/// Send the TLS close notification and close the write half of `stream`.
 pub async fn shutdown(stream: &mut TlsStream) -> io::Result<()> {
   #[cfg(feature = "tokio")]
   let result = AsyncWriteExt::shutdown(stream).await;

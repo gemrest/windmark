@@ -14,9 +14,6 @@ use crate::{
 };
 use std::{error::Error, io::ErrorKind, sync::Arc};
 
-/// A request handler holds everything a bound server captures from its router:
-/// routes, handlers, partials, callbacks, response defaults, modules, and
-/// connection limits. A router edits its handler; binding takes a snapshot.
 #[derive(Clone)]
 pub struct RequestHandler {
   pub routes:              Routes,
@@ -33,8 +30,6 @@ pub struct RequestHandler {
 }
 
 impl RequestHandler {
-  /// Copy these settings for a server. Partials added afterwards stay with
-  /// the router; module registrations remain shared.
   pub fn snapshot(&self) -> Self {
     Self {
       headers: self.headers.detached(),

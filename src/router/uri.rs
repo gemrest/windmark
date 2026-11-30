@@ -1,5 +1,3 @@
-//! This module checks URI syntax from RFC 3986 for requests and redirects.
-
 pub fn valid_uri_characters(request: &str, allow_fragment: bool) -> bool {
   let bytes = request.as_bytes();
   let mut position = 0;

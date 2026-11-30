@@ -5,8 +5,6 @@ use openssl::{
 };
 use std::{error::Error, sync::Arc, time};
 
-/// A PEM document is read from a file or supplied inline. Setting either form
-/// replaces the other, so the last setter wins.
 #[derive(Clone)]
 pub enum PemSource {
   File(String),
@@ -17,8 +15,6 @@ impl Default for PemSource {
   fn default() -> Self { Self::File(String::new()) }
 }
 
-/// The router's TLS settings. A custom acceptor takes precedence over the
-/// private key and certificate chain.
 #[derive(Clone, Default)]
 pub struct TlsConfiguration {
   pub private_key:       PemSource,
@@ -27,7 +23,6 @@ pub struct TlsConfiguration {
 }
 
 impl TlsConfiguration {
-  /// Return the custom acceptor, or build one from the credentials.
   pub fn acceptor(&self) -> Result<Arc<SslAcceptor>, Box<dyn Error>> {
     match &self.custom_acceptor {
       Some(acceptor) => Ok(acceptor.clone()),
@@ -35,8 +30,6 @@ impl TlsConfiguration {
     }
   }
 
-  /// Build an acceptor that requires TLS 1.2 or later and requests, but does
-  /// not verify, client certificates.
   pub fn build_acceptor(&self) -> Result<SslAcceptor, Box<dyn Error>> {
     let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
 

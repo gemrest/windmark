@@ -3,8 +3,6 @@ import? 'cargo.just'
 set allow-duplicate-recipes := true
 
 default-features := "--features=auto-deduce-mime,"
-# Keep these pins in step with the CI workflow; tests/architecture.rs checks
-# them.
 rustfmt-toolchain := "nightly-2026-05-25"
 rust-toolchain := "1.95.0"
 

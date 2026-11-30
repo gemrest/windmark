@@ -92,16 +92,14 @@ pub fn route(arguments: TokenStream, item: TokenStream) -> TokenStream {
         ));
       };
 
-      parse_route_argument.parse(arguments)?;
+      route_argument_selects_index.parse(arguments)?;
 
       Ok(quote::quote! { #function }.into())
     })
     .unwrap_or_else(|error| error.into_compile_error().into())
 }
 
-/// Parse `#[route]` arguments and report whether they mount the method at
-/// `/`. No argument mounts it at its own name; `index` is the only argument.
-fn parse_route_argument(
+fn route_argument_selects_index(
   input: syn::parse::ParseStream<'_>,
 ) -> syn::Result<bool> {
   if input.is_empty() {

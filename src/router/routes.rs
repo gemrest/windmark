@@ -58,7 +58,6 @@ impl Routes {
 
   pub const fn is_case_insensitive(&self) -> bool { self.folded.is_some() }
 
-  /// Return the pattern that mounted `handler`.
   #[cfg(test)]
   pub fn pattern_of(&self, handler: &Arc<dyn RouteResponse>) -> Option<&str> {
     self
@@ -78,8 +77,6 @@ impl Routes {
     )
   }
 
-  /// Match `request_path`. On a miss, retry once with the enabled
-  /// trailing-slash fix, so an exact match always takes precedence.
   pub fn resolve(
     &self,
     request_path: &str,
@@ -111,8 +108,14 @@ impl Routes {
   ) -> Result<MatchedRoute<'_>, matchit::MatchError> {
     let mut offsets = Vec::new();
     let mut lookup = normalize_path(path, Some(&mut offsets));
-    let original_offsets =
-      matches!(lookup, Cow::Owned(_)).then_some(offsets.as_slice());
+    let escapes_rewritten = matches!(lookup, Cow::Owned(_));
+    let original_position = |lookup_position: usize| {
+      if escapes_rewritten {
+        offsets[lookup_position]
+      } else {
+        lookup_position
+      }
+    };
     let routes = self.folded.as_ref().map_or(&self.exact, |routes| {
       lookup.to_mut().make_ascii_lowercase();
 
@@ -126,34 +129,25 @@ impl Routes {
         &matched.params,
         &lookup,
         path,
-        original_offsets,
+        original_position,
       ),
     })
   }
 }
 
-/// Copy each capture from the original request path rather than from the
-/// normalised lookup string, so captures keep their original spelling.
-/// `original_offsets` maps lookup positions to original ones; `None` means the
-/// two strings share positions.
 fn original_captures(
   captures: &matchit::Params<'_, '_>,
   lookup: &str,
   original: &str,
-  original_offsets: Option<&[usize]>,
+  original_position: impl Fn(usize) -> usize,
 ) -> Parameters {
   Parameters::from_pairs(
     captures
       .iter()
       .map(|(name, value)| {
         let lookup_start = value.as_ptr().addr() - lookup.as_ptr().addr();
-        let lookup_end = lookup_start + value.len();
-        let (start, end) = original_offsets.map_or(
-          (lookup_start, lookup_end),
-          |original_offsets| {
-            (original_offsets[lookup_start], original_offsets[lookup_end])
-          },
-        );
+        let start = original_position(lookup_start);
+        let end = original_position(lookup_start + value.len());
 
         (name.to_owned(), original[start..end].to_owned())
       })

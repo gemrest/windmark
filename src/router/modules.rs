@@ -23,10 +23,6 @@ pub enum HookPhase {
   PostRoute,
 }
 
-/// The registry owns attached modules and schedules their request hooks.
-///
-/// Clones share registrations and the scheduling mode, so routers, their
-/// clones, and running servers all observe the same modules.
 #[derive(Clone, Default)]
 pub struct ModuleRegistry {
   synchronous:  Arc<Mutex<Vec<SharedModule>>>,
@@ -43,13 +39,11 @@ struct ModuleEntry<M: ?Sized> {
   poisoned: AtomicBool,
 }
 
-/// Exclusive phases take the write permit; concurrent phases share the read
-/// permit, so switching modes waits for phases already running.
 #[derive(Default)]
 struct Scheduling {
-  concurrent:   AtomicBool,
-  synchronous:  RwLock<()>,
-  asynchronous: AsyncRwLock<()>,
+  concurrent:           AtomicBool,
+  synchronous_permits:  RwLock<()>,
+  asynchronous_permits: AsyncRwLock<()>,
 }
 
 impl ModuleRegistry {
@@ -78,7 +72,6 @@ impl ModuleRegistry {
       .store(concurrent, Ordering::Relaxed);
   }
 
-  /// Flip the mode atomically, since clones may toggle it simultaneously.
   pub fn toggle_concurrent(&self) {
     self
       .scheduling
@@ -86,8 +79,6 @@ impl ModuleRegistry {
       .fetch_xor(true, Ordering::Relaxed);
   }
 
-  /// Run `phase` on every asynchronous module, then every synchronous module,
-  /// each in registration order.
   pub async fn run(&self, context: &HookContext, phase: HookPhase) {
     self.run_asynchronous(context, phase).await;
     self.run_synchronous(context, phase);
@@ -111,18 +102,16 @@ impl ModuleRegistry {
     };
 
     if self.is_concurrent() {
-      let _permit = self.scheduling.asynchronous.read().await;
+      let _permit = self.scheduling.asynchronous_permits.read().await;
 
       invoke.await;
     } else {
-      let _permit = self.scheduling.asynchronous.write().await;
+      let _permit = self.scheduling.asynchronous_permits.write().await;
 
       invoke.await;
     }
   }
 
-  /// The list lock is never held while hooks run, so even a poisoned lock
-  /// guards a complete list.
   fn synchronous_modules(&self) -> MutexGuard<'_, Vec<SharedModule>> {
     self
       .synchronous
@@ -152,7 +141,7 @@ impl ModuleRegistry {
     if self.is_concurrent() {
       let _permit = self
         .scheduling
-        .synchronous
+        .synchronous_permits
         .read()
         .unwrap_or_else(PoisonError::into_inner);
 
@@ -160,7 +149,7 @@ impl ModuleRegistry {
     } else {
       let _permit = self
         .scheduling
-        .synchronous
+        .synchronous_permits
         .write()
         .unwrap_or_else(PoisonError::into_inner);
 

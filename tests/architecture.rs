@@ -1,7 +1,3 @@
-//! These tests turn the crate's structural conventions into failing checks.
-//! `docs/architecture/decisions.md` records why each convention exists. They
-//! read repository files, so the published package excludes them.
-
 use std::{
   fs,
   path::{Path, PathBuf},
@@ -31,8 +27,6 @@ fn source_files(directory: &Path) -> Vec<PathBuf> {
   files
 }
 
-/// Return each library source file of Windmark and Rossweisse with its path
-/// relative to the repository root.
 fn library_sources() -> Vec<(String, String)> {
   ["src", "rossweisse/src"]
     .into_iter()

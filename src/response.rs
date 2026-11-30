@@ -9,9 +9,6 @@ macro_rules! response {
   };
 }
 
-/// Gemini's success status. Windmark also uses the internal statuses
-/// `BINARY_SUCCESS` and `AUTOMATIC_BINARY_SUCCESS` for binary payloads; the
-/// server sends both as `SUCCESS`.
 pub(crate) const SUCCESS: i32 = 20;
 const BINARY_SUCCESS: i32 = 21;
 const AUTOMATIC_BINARY_SUCCESS: i32 = 22;
@@ -184,7 +181,6 @@ impl Response {
     }
   }
 
-  /// Report whether the server sends this response as a success.
   pub(crate) const fn is_success(&self) -> bool {
     matches!(
       self.status,
@@ -192,8 +188,6 @@ impl Response {
     )
   }
 
-  /// Report whether this response carries a text body, which only a plain
-  /// success does; other text responses carry header metadata instead.
   pub(crate) const fn has_text_body(&self) -> bool { self.status == SUCCESS }
 
   /// Return the status supplied to the constructor, including internal binary

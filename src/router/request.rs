@@ -9,13 +9,6 @@ use url::Url;
 /// Gemini limits a request URI to 1024 bytes, excluding its CRLF terminator.
 pub const MAX_REQUEST_URI_BYTES: usize = 1024;
 
-/// Read and parse one request line within `timeout`. Return `None` when the
-/// client closes the connection before sending a complete line.
-///
-/// # Errors
-///
-/// Malformed or oversized requests fail with `InvalidData`; elapsed deadlines
-/// fail with `TimedOut`.
 pub async fn read_request(
   stream: &mut TlsStream,
   timeout: Option<Duration>,

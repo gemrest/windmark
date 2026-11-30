@@ -119,7 +119,7 @@ fn synchronous_hook_phases_take_exclusive_or_shared_permits() {
 
   impl Module for PermitProbe {
     fn on_pre_route(&self, _: &HookContext) {
-      let permits = &self.scheduling.synchronous;
+      let permits = &self.scheduling.synchronous_permits;
 
       if self.scheduling.concurrent.load(Ordering::Relaxed) {
         assert!(permits.try_read().is_ok());
@@ -156,7 +156,7 @@ async fn exclusive_async_phases_wait_for_existing_concurrent_phases() {
   registry.register_async(SchedulingProbe).await;
 
   for phase in [HookPhase::PreRoute, HookPhase::PostRoute] {
-    let shared = registry.scheduling.asynchronous.read().await;
+    let shared = registry.scheduling.asynchronous_permits.read().await;
     let mut dispatch = pin!(registry.run_asynchronous(&context, phase));
 
     std::future::poll_fn(|context| {
@@ -171,7 +171,7 @@ async fn exclusive_async_phases_wait_for_existing_concurrent_phases() {
 
   registry.set_concurrent(true);
 
-  let shared = registry.scheduling.asynchronous.read().await;
+  let shared = registry.scheduling.asynchronous_permits.read().await;
   let mut concurrent =
     pin!(registry.run_asynchronous(&context, HookPhase::PreRoute));
 
