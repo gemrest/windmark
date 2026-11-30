@@ -29,10 +29,11 @@ pub fn expand(item: &syn::ItemImpl) -> syn::Result<TokenStream> {
     }) else {
       continue;
     };
-    let is_index = matches!(
-      route_attribute.parse_args_with(crate::route_argument_selects_index),
-      Ok(true)
-    );
+    let is_index = match &route_attribute.meta {
+      syn::Meta::Path(_) => false,
+      _ =>
+        route_attribute.parse_args_with(crate::route_argument_selects_index)?,
+    };
     let path = if is_index {
       "/".to_owned()
     } else {
