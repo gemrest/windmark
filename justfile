@@ -4,7 +4,7 @@ set allow-duplicate-recipes := true
 
 default-features := "--features=auto-deduce-mime,"
 rustfmt-toolchain := "nightly-2026-05-25"
-rust-toolchain := "1.95.0"
+rust-toolchain := "1.88.0"
 
 default:
   @just --list
