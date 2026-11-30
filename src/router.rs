@@ -14,6 +14,7 @@ use std::{
   sync::{Arc, Mutex},
 };
 
+mod connection_limits;
 mod connections;
 mod modules;
 mod request;
@@ -23,7 +24,7 @@ mod routes;
 mod server;
 mod tls;
 
-pub use connections::ConnectionLimits;
+pub use connection_limits::ConnectionLimits;
 use modules::ModuleRegistry;
 use request_handler::RequestHandler;
 use routes::Routes;

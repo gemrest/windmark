@@ -1,9 +1,9 @@
 use super::{
+  connection_limits::ConnectionLimits,
   modules::{HookPhase, ModuleRegistry},
   request::read_request,
   response_encoding::{encode_response, render_footer, render_header},
   routes::{resolve_lookup_path, Routes},
-  ConnectionLimits,
   Router,
 };
 use crate::{

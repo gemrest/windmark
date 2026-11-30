@@ -1,0 +1,24 @@
+use std::{num::NonZeroUsize, time::Duration};
+
+/// These limits apply to each server when it starts.
+///
+/// Defaults preserve unlimited connections and stage durations. A zero drain
+/// timeout cancels active connections immediately when shutdown is requested.
+/// Cancellation drops unfinished handler futures; it cannot undo their effects
+/// or interrupt synchronous code that blocks a runtime worker.
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct ConnectionLimits {
+  /// This cap includes connections waiting for their TLS handshake.
+  pub max_connections:   Option<NonZeroUsize>,
+  /// This deadline covers the complete TLS handshake.
+  pub handshake_timeout: Option<Duration>,
+  /// This deadline covers the complete request, including its CRLF terminator.
+  pub request_timeout:   Option<Duration>,
+  /// This deadline covers writing a response to the client.
+  pub write_timeout:     Option<Duration>,
+  /// This deadline covers sending the TLS close notification.
+  pub shutdown_timeout:  Option<Duration>,
+  /// Active connections may finish during this period after acceptance stops.
+  pub drain_timeout:     Duration,
+}
