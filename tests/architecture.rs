@@ -27,8 +27,9 @@ fn source_files(directory: &Path) -> Vec<PathBuf> {
 fn library_sources() -> Vec<(String, String)> {
   let root = Path::new(env!("CARGO_MANIFEST_DIR"));
 
-  source_files(&root.join("src"))
+  ["src", "rossweisse/src"]
     .into_iter()
+    .flat_map(|directory| source_files(&root.join(directory)))
     .map(|path| {
       let relative = path
         .strip_prefix(root)
