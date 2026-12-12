@@ -3,15 +3,18 @@ use std::{borrow::Cow, sync::Arc};
 
 #[derive(Clone, Default)]
 pub(super) struct Routes {
-  exact: matchit::Router<Arc<dyn RouteResponse>>,
-  folded: Option<matchit::Router<Arc<dyn RouteResponse>>>,
+  // Folded patterns can hide conflicts that would prevent switching back.
+  exact: matchit::Router<usize>,
+  folded: Option<matchit::Router<usize>>,
   registrations: Vec<(String, Arc<dyn RouteResponse>)>,
   pub remove_extra_trailing_slash: bool,
   pub add_missing_trailing_slash: bool,
 }
 
 pub(super) struct MatchedRoute<'router> {
-  pub handler:    &'router Arc<dyn RouteResponse>,
+  #[cfg(test)]
+  pub pattern:    &'router str,
+  pub handler:    &'router dyn RouteResponse,
   pub parameters: Parameters,
 }
 
@@ -22,7 +25,7 @@ impl Routes {
     handler: Arc<dyn RouteResponse>,
   ) -> Result<(), matchit::InsertError> {
     let path = normalize_pattern(path);
-    let inserted = self.insert_into_tables(&path, &handler);
+    let inserted = self.insert_into_tables(&path);
 
     if inserted.is_ok() {
       self.registrations.push((path, handler));
@@ -36,51 +39,50 @@ impl Routes {
   fn insert_into_tables(
     &mut self,
     path: &str,
-    handler: &Arc<dyn RouteResponse>,
   ) -> Result<(), matchit::InsertError> {
+    let index = self.registrations.len();
+
     if let Some(routes) = &mut self.folded {
-      routes.insert(fold_pattern(path), handler.clone())?;
+      routes.insert(fold_pattern(path), index)?;
     }
 
-    self.exact.insert(path.to_owned(), handler.clone())
+    self.exact.insert(path.to_owned(), index)
   }
 
-  /// `matchit` changes its tree before it detects an error, so a failed insert
-  /// rebuilds both tables from the routes they accepted, in the same order.
-  fn rebuild_tables(&mut self) {
-    let case_insensitive = self.folded.is_some();
+  fn build_table(
+    &self,
+    pattern: fn(&str) -> String,
+  ) -> Result<matchit::Router<usize>, matchit::InsertError> {
+    let mut routes = matchit::Router::new();
 
-    self.exact = matchit::Router::new();
-    self.folded = None;
-
-    for (path, handler) in &self.registrations {
-      self
-        .exact
-        .insert(path.clone(), handler.clone())
-        .expect("accepted routes insert again in their original order");
+    for (index, (path, _)) in self.registrations.iter().enumerate() {
+      routes.insert(pattern(path), index)?;
     }
 
-    if case_insensitive {
-      self
-        .enable_case_insensitive()
-        .expect("accepted routes fold again in their original order");
+    Ok(routes)
+  }
+
+  // A failed matchit insertion can leave the tree partially modified.
+  fn rebuild_tables(&mut self) {
+    self.exact = self
+      .build_table(str::to_owned)
+      .expect("accepted routes insert again in their original order");
+
+    if self.folded.is_some() {
+      self.folded = Some(
+        self
+          .build_table(fold_pattern)
+          .expect("accepted routes fold again in their original order"),
+      );
     }
   }
 
   pub fn enable_case_insensitive(
     &mut self,
   ) -> Result<(), matchit::InsertError> {
-    if self.folded.is_some() {
-      return Ok(());
+    if self.folded.is_none() {
+      self.folded = Some(self.build_table(fold_pattern)?);
     }
-
-    let mut routes = matchit::Router::new();
-
-    for (path, handler) in &self.registrations {
-      routes.insert(fold_pattern(path), handler.clone())?;
-    }
-
-    self.folded = Some(routes);
 
     Ok(())
   }
@@ -88,15 +90,6 @@ impl Routes {
   pub fn disable_case_insensitive(&mut self) { self.folded = None; }
 
   pub const fn is_case_insensitive(&self) -> bool { self.folded.is_some() }
-
-  #[cfg(test)]
-  pub fn pattern_of(&self, handler: &Arc<dyn RouteResponse>) -> Option<&str> {
-    self
-      .registrations
-      .iter()
-      .find(|(_, registered)| Arc::ptr_eq(registered, handler))
-      .map(|(pattern, _)| pattern.as_str())
-  }
 
   pub fn resolve(
     &self,
@@ -139,10 +132,13 @@ impl Routes {
       routes
     });
     let matched = routes.at(&lookup)?;
+    let registration = &self.registrations[*matched.value];
 
     Ok(MatchedRoute {
-      handler:    matched.value,
-      parameters: original_captures(
+      #[cfg(test)]
+      pattern:              &registration.0,
+      handler:              registration.1.as_ref(),
+      parameters:           original_captures(
         &matched.params,
         &lookup,
         path,
@@ -195,7 +191,15 @@ fn is_legacy_parameter(segment: &str) -> bool {
 }
 
 fn normalize_pattern(path: &str) -> String {
-  map_static_text(path, |text| normalize_path(text, None))
+  map_static_text(path, |text| {
+    let normalized = normalize_path(text, None);
+
+    if normalized.contains(['{', '}']) {
+      Cow::Owned(normalized.replace("{{", "%7B").replace("}}", "%7D"))
+    } else {
+      normalized
+    }
+  })
 }
 
 fn normalize_path<'path>(

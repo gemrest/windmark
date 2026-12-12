@@ -27,7 +27,7 @@ fn matched_pattern(
   let route_table = &router.request_handler.routes;
   let matched = route_table.resolve(request_path).ok()?;
 
-  route_table.pattern_of(matched.handler).map(str::to_owned)
+  Some(matched.pattern.to_owned())
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn literal_colons_and_escaped_braces_mount_as_static_text() {
   let matched = router
     .request_handler
     .routes
-    .resolve("/literal/{braces}/ÄLICE.gmi")
+    .resolve("/literal/%7Bbraces%7D/ÄLICE.gmi")
     .unwrap();
 
   assert!(router.request_handler.routes.resolve("/TIME/12:30").is_ok());
@@ -334,6 +334,7 @@ fn request_uris_reject_forbidden_syntax_before_normalization() {
     "gemini://localhost/?%0",
     "gemini://localhost/?%",
     "gemini://localhost/[path]",
+    "gemini://localhost/{path}",
     "gemini://localhost/café",
     "gemini:///",
     "/relative",
@@ -528,34 +529,28 @@ fn failed_case_insensitive_mounts_leave_existing_routes_matching() {
   let route_table = &router.request_handler.routes;
   let matched = route_table.resolve("/x.a/b").unwrap();
 
-  assert_eq!(
-    route_table.pattern_of(matched.handler),
-    Some("/{section}/{page}")
-  );
-}
-
-#[test]
-fn invalid_case_insensitive_mounts_leave_later_mounts_valid() {
-  let mut router = Router::new();
-
-  router.add_options(&[AllowCaseInsensitiveLookup]);
-
-  let invalid = catch_unwind(AssertUnwindSafe(|| {
-    router.mount("/{x}a/{*rest}/{y}", |_| Response::success("invalid"));
-  }));
-
-  assert!(invalid.is_err());
-  router.mount("/A{x}/A{y}/{z}A", |_| Response::success("valid"));
+  assert_eq!(matched.pattern, "/{section}/{page}");
 }
 
 #[test]
 fn invalid_mounts_leave_later_mounts_valid() {
-  let mut router = Router::new();
-  let invalid = catch_unwind(AssertUnwindSafe(|| {
-    router.mount("/{x}a/{*rest}/{y}", |_| Response::success("invalid"));
-  }));
+  for (options, pattern) in [
+    (&[][..], "/a{x}/a{y}/{z}a"),
+    (&[AllowCaseInsensitiveLookup], "/A{x}/A{y}/{z}A"),
+  ] {
+    let mut router = Router::new();
 
-  assert!(invalid.is_err());
-  router.mount("/a{x}/a{y}/{z}a", |_| Response::success("valid"));
-  assert!(router.request_handler.routes.resolve("/ab/ac/da").is_ok());
+    router.add_options(options);
+
+    let invalid = catch_unwind(AssertUnwindSafe(|| {
+      router.mount("/{x}a/{*rest}/{y}", |_| Response::success("invalid"));
+    }));
+
+    assert!(invalid.is_err());
+    router.mount(pattern, |_| Response::success("valid"));
+
+    let matched = router.request_handler.routes.resolve("/ab/ac/da").unwrap();
+
+    assert_eq!(matched.parameters.get("z"), Some("d"));
+  }
 }
