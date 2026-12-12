@@ -1,116 +1,48 @@
 # Windmark
 
-[![crates.io](https://img.shields.io/crates/v/windmark.svg)](https://crates.io/crates/windmark)
-[![docs.rs](https://docs.rs/windmark/badge.svg)](https://docs.rs/windmark)
-[![github.com](https://github.com/gemrest/windmark/actions/workflows/check.yaml/badge.svg?branch=main)](https://github.com/gemrest/windmark/actions/workflows/check.yaml)
+Windmark is a Rust framework for building [Gemini](https://geminiprotocol.net/)
+servers with Tokio and OpenSSL.
 
-Windmark is an elegant and highly performant async Gemini server framework for
-the modern age!
-
-Now supporting both [Tokio](https://tokio.rs/) and [`async-std`](https://async.rs/)!
-
-## Usage
-
-> [!NOTE]
-> Rossweisse lets you define a Windmark router using a struct and route
-> attributes. See the [Rossweisse guide](./rossweisse/) for an example.
-
-### Features
-
-| Feature            | Description                                                                                             |
-| ------------------ | ------------------------------------------------------------------------------------------------------- |
-| `default`          | Base Windmark framework using [Tokio](https://tokio.rs/)                                                |
-| `auto-deduce-mime` | Enables `Response::binary_success_auto` to infer the MIME type of binary content                   |
-| `tokio`            | Marks [Tokio](https://tokio.rs/) as the asynchronous runtime                                            |
-| `async-std`        | Marks [`async-std`](https://async.rs/) as the asynchronous runtime                                      |
-
-### Add Windmark and Tokio as Dependencies
-
-```toml
-# Cargo.toml
-
-[dependencies]
-windmark = "0.11.0"
-tokio = { version = "1.26.0", features = ["full"] }
-
-# If you would like to use the built-in MIME deduction when `Success`-ing a file
-# (recommended)
-# windmark = { version = "0.11.0", features = ["auto-deduce-mime"] }
-```
-
-### Implementing a Windmark Server
-
-```rust,no_run
-// src/main.rs
-
-use windmark::response::Response;
-
-#[windmark::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-  windmark::router::Router::new()
-    .set_private_key_file("windmark_private.pem")
-    .set_certificate_file("windmark_public.pem")
-    .mount("/", |_| Response::success("Hello, World!"))
-    .set_error_handler(|_|
-      Response::permanent_failure("This route does not exist!")
-    )
-    .run()
-    .await
-}
-```
-
-### Implementing a Windmark Server Using Rossweisse
+[crates.io](https://crates.io/crates/windmark) ·
+[API Docs](https://docs.rs/windmark) ·
+[Examples](https://github.com/gemrest/windmark/tree/main/examples) ·
+[Route Macros](https://github.com/gemrest/windmark/tree/main/rossweisse)
 
 ```rust
-// src/main.rs
+use windmark::prelude::{Response, Router};
 
-use rossweisse::route;
-use windmark::response::Response;
+let mut router = Router::new();
 
-#[rossweisse::router]
-struct Router;
+router.mount("/language/{language}", |context| {
+  let language = context.parameters.get("language").unwrap();
 
-#[rossweisse::router]
-impl Router {
-  #[route(index)]
-  pub fn index(
-    _context: windmark::context::RouteContext,
-  ) -> Response {
-    Response::success("Hello, World!")
-  }
-}
-
-// ...
+  Response::success(format!("Your language of choice is {language}."))
+});
 ```
 
-## Examples
+Run the [full example](https://github.com/gemrest/windmark/blob/main/examples/parameters.rs)
+from the repository root.
 
-Examples can be found within the
-[`examples/`](https://github.com/gemrest/windmark/tree/main/examples) directory
-along with a rundown of each of their purposes and useful facts.
+```sh
+just gen-key  # First run only
+just example parameters
+```
 
-Each entry in [the examples guide](./examples/README.md) lists the required
-features. Generate local credentials with `just gen-key`, then use the listed
-command or `just example example_name` (optionally followed by `async-std`).
+Open `gemini://localhost/language/Rust` in a Gemini client.
 
-## Modules
+<details>
+<summary>Upgrading from 0.11</summary>
 
-Modules are composable extensions which can be procedurally mounted onto Windmark
-routers.
+Windmark now requires Tokio. Remove `async-std`, `async-std-openssl`, and
+`tokio-openssl` from Windmark's Cargo features. If you used async-std, run
+`cargo add tokio@1` and replace `#[async_std::main]` with `#[windmark::main]`.
 
-### Examples
-
-- [Simple Stateless Module](https://github.com/gemrest/windmark/blob/main/examples/stateless_module.rs)
-  \- Mounts the `/smiley` route, returning an 😀 emoji
-- [Simple Stateful Module](https://github.com/gemrest/windmark/blob/main/examples/stateful_module.rs)
-  \- Adds a click tracker (route hit tracker) that additionally notifies before and after route visits
-- [Windmark Comments](https://github.com/gemrest/windmark-comments) - A fully featured comment engine
-  for your capsule
+</details>
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/gemrest/windmark/blob/main/LICENSE-APACHE) or
+[MIT license](https://github.com/gemrest/windmark/blob/main/LICENSE-MIT) at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in this crate by you, as defined in the Apache-2.0 license, shall

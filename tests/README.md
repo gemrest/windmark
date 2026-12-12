@@ -1,21 +1,19 @@
 # Tests
 
-Run the complete workspace with an explicitly selected runtime:
+`just test` runs the workspace tests twice, first without automatic MIME
+detection and then with it. To run either configuration, use Cargo.
 
 ```sh
-cargo test --workspace --features windmark/tokio
-cargo test --workspace --no-default-features --features windmark/tokio,windmark/auto-deduce-mime
-cargo test --workspace --no-default-features --features windmark/async-std,windmark/auto-deduce-mime
+cargo test --workspace
+cargo test --workspace --all-features
 ```
 
-The qualified runtime feature also selects the runtime for Rossweisse's
-Windmark development dependency.
+Run `just fmt` to format the workspace and the separate test crate in
+[`consumer/`](./consumer/).
 
 ## Consumer Compatibility
 
-`consumer.rs` checks the independent crate in `consumer/`.
-
-The failing fixtures preserve known API limitations so changes to that
-behaviour are deliberate.
-
-Format both the workspace and the independent consumer crate.
+[`consumer.rs`](./consumer.rs) runs valid programs and checks the compiler
+errors for invalid ones. For example, the compiler must reject
+[`Response::binary_success_auto`](./consumer/src/bin/automatic_mime_disabled.rs)
+when the crate disables `auto-deduce-mime`.

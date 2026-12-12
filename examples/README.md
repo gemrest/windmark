@@ -1,145 +1,35 @@
 # Examples
 
-## [Async Stateful Module](./async_stateful_module.rs)
-
-`cargo run --example async_stateful_module`
-
-Demonstrates use of the `AsyncModule` trait by implementing the module
-`Clicker` which tracks the global number of visits to the capsule.
-
-This can easily be adapted to contain a hashmap of routes which are individually
-tracked for clicks.
-
-## [Async](./async.rs)
-
-`cargo run --example async`
-
-This example shows how to define async route handlers and implement a click
-tracker using a shared variable protected by an async mutex.
-
-## [Binary](./binary.rs)
-
-`cargo run --example binary`
-
-Demonstrates the binary response functionality by using both manual
-and automatic mime resolution (`--features auto-deduce-mime`).
-
-## [Callbacks](./callbacks.rs)
-
-`cargo run --example callbacks`
-
-This example shows how to register pre-route and post-route callbacks.
-
-## [Certificate](./certificate.rs)
-
-`cargo run --example certificate`
-
-Demonstrate the various certificate related responses as well as
-reading the client certificate to give conditional access.
-
-## [Default Logger](./default_logger.rs)
-
-`cargo run --example default_logger`
-
-A simple example showing how an application initialises a logger for Windmark.
-
-## [Empty](./empty.rs)
-
-`cargo run --example empty`
-
-An empty example which starts up a server but has no mounted routes.
-
-## [Error Handler](./error_handler.rs)
-
-`cargo run --example error_handler`
-
-This example shows how to handle requests that do not match a route.
-
-## [Fix Path](./fix_path.rs)
-
-`cargo run --example fix_path`
-
-A simple example which demonstrates use of the path fixer that attempts to resolve the closest match of a route when an invalid route is visited.
-
-This feature is limited to simple resolution patches such as resolving
-trailing and missing trailing slashes. If your capsule requires a more sophisticated path fixer, please use any of the provided mechanisms to do so before your routes execute.
-
-## [Input](./input.rs)
-
-`cargo run --example input`
-
-Demonstrates how to accept and inspect both standard and sensitive input.
-
-## [MIME](./mime.rs)
-
-`cargo run --example mime`
-
-Demonstrate how to modify the MIME of a response before use.
-
-## [Parameters](./parameters.rs)
-
-`cargo run --example parameters`
-
-Demonstrate the use of route parameters (not URL queries).
-
-## [Partial](./partial.rs)
-
-`cargo run --example partial`
-
-Demonstrates use of appending headers and footers to routes, globally.
-
-If you would like to conditionally append headers and footers based on route, please look into using a templating framework.
-
-## [Query](./query.rs)
-
-`cargo run --example query`
-
-Demonstrates the inspection of URL queries parameters.
-
-## [Responses](./responses.rs)
-
-`cargo run --example responses`
-
-Demonstrates the use of a wide variety of responses, additionally exposing the flexibility of response bodies types.
-
-## [Simple `async-std`](./simple_async_std.rs)
-
-`cargo run --example simple_async_std --no-default-features --features async-std`
-
-Demonstrates how to explicitly specify Windmark to use the [`async-std`](https://github.com/async-rs/async-std) runtime.
-
-Windmark uses Tokio when its default features are enabled. If you disable
-default features, you must explicitly enable either `tokio` or `async-std`.
-
-## [Simple Tokio](./simple_tokio.rs)
-
-`cargo run --example simple_tokio`
-
-Demonstrates how to explicitly specify Windmark to use the [Tokio](https://github.com/tokio-rs/tokio) runtime.
-
-## [Stateful Module](./stateful_module.rs)
-
-`cargo run --example stateful_module`
-
-Demonstrates use of `Module`s by implementing a click tracker
-
-Identical in functionality to the Async Stateful Module example, just not asynchronous.
-
-## [Stateless Module](./stateless_module.rs)
-
-`cargo run --example stateless_module`
-
-Demonstrates use of a stateless module.
-
-Unlike a `Module`, a stateless module is not encapsulated into a `struct`, but is a simple function which is used to perform operations.
-
-Stateless modules are able to emulate stateful modules employing `static` variables. The earliest Windmark modules (add-ons) were made this way.
-
-The only requirement of a module is to implement the signature of a stateless module: `FnMut(&mut Router) -> ()`.
-
-## [Struct Router](./struct_router.rs)
-
-`cargo run --example struct_router`
-
-Demonstrates a struct-based router built with Rossweisse's `#[router]` and
-`#[route]` attributes, including `#[route(index)]` to mount a method at `/`.
+Run `just gen-key` once from the repository root. Start a server with
+`just example simple_tokio` and open `gemini://localhost/` in a Gemini client.
+Replace `simple_tokio` with any example below.
+
+| Example | Path | What to expect |
+| --- | --- | --- |
+| [simple_tokio](./simple_tokio.rs) | `/` | The server replies `Hello, Tokio!` |
+| [parameters](./parameters.rs) | `/name/Ada/Lovelace` | The route reads `Ada` and `Lovelace` as separate parameters. |
+| [fix_path](./fix_path.rs) | `/CLOSE/` | Windmark ignores case and the trailing slash to match `/close`. |
+| [query](./query.rs) | `/query?name=Ada+Lovelace` | The server decodes `+` as a space. |
+| [input](./input.rs) | `/input`, `/sensitive` | Compare the name prompt with the password prompt. |
+| [responses](./responses.rs) | `/redirect` | The server redirects you to `/test`. |
+| [mime](./mime.rs) | `/mime` | The server sends `Hello!` as `text/plain`. |
+| [binary](./binary.rs) | `/specific`, `/automatic` | Both routes send `LICENSE-MIT`. Only `/automatic` infers the MIME type. |
+| [certificate](./certificate.rs) | `/secret` | Without a client certificate, you get status 60. With one, you get its public key. |
+| [error_handler](./error_handler.rs) | `/missing` | The error handler prints the error count in the terminal. |
+| [empty](./empty.rs) | `/` | With no routes, Windmark returns status 51. |
+| [async](./async.rs) | `/clicks` | Each reload increments the counter. |
+| [callbacks](./callbacks.rs) | `/` | A callback changes `Hello!` to `Hi!`. |
+| [partial](./partial.rs) | `/` | A header and footer surround the greeting. |
+| [default_logger](./default_logger.rs) | `/` | Windmark logs a message at startup. |
+| [struct_router](./struct_router.rs) | `/` | Rossweisse maps `#[route(index)]` to the root path. |
+
+If you use Cargo, run `cargo run --example NAME`. For `/automatic`, run
+`cargo run --example binary --features auto-deduce-mime`.
+
+## Modules
+
+| Example | Path | How it works |
+| --- | --- | --- |
+| [stateless_module](./stateless_module.rs) | `/smiley` | `attach_stateless` calls a function that registers the route. |
+| [stateful_module](./stateful_module.rs) | `/` | A `Module` counts visits across requests. |
+| [async_stateful_module](./async_stateful_module.rs) | `/` | An `AsyncModule` counts visits with asynchronous hooks. |
