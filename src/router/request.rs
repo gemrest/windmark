@@ -1,9 +1,10 @@
-use super::uri::valid_uri_characters;
-use crate::runtime::{with_timeout, AsyncReadExt, TlsStream};
+use super::{connection_limits::with_timeout, tls::TlsStream};
+use iri_string::types::UriAbsoluteStr;
 use std::{
   io::{self, ErrorKind},
   time::Duration,
 };
+use tokio::io::AsyncReadExt;
 use url::Url;
 
 /// Gemini limits a request URI to 1024 bytes, excluding its CRLF terminator.
@@ -13,21 +14,35 @@ pub async fn read_request(
   stream: &mut TlsStream,
   timeout: Option<Duration>,
 ) -> io::Result<Option<Url>> {
-  let mut buffer = [0u8; MAX_REQUEST_URI_BYTES];
-  let mut request = Vec::new();
-  let read = async {
+  with_timeout(timeout, async {
+    let mut buffer = [0; MAX_REQUEST_URI_BYTES + 2];
+    let mut length = 0;
+
     loop {
-      let size = match stream.read(&mut buffer).await? {
-        0 => return Ok(None),
-        size => size,
-      };
+      let size = stream.read(&mut buffer[length..]).await?;
 
-      request.extend_from_slice(&buffer[..size]);
+      if size == 0 {
+        return Ok(None);
+      }
 
-      let request_end = request.windows(2).position(|pair| pair == b"\r\n");
-      let uri_length = request_end.unwrap_or_else(|| {
-        request.len() - usize::from(request.last() == Some(&b'\r'))
-      });
+      // A CR at the end of the previous read can start the terminator.
+      let start = length.saturating_sub(1);
+
+      length += size;
+
+      if let Some(end) = buffer[start..length]
+        .windows(2)
+        .position(|pair| pair == b"\r\n")
+      {
+        let request = std::str::from_utf8(&buffer[..start + end])
+          .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+
+        return parse_uri(request)
+          .map(Some)
+          .map_err(|error| io::Error::new(ErrorKind::InvalidData, error));
+      }
+
+      let uri_length = length - usize::from(buffer[length - 1] == b'\r');
 
       if uri_length > MAX_REQUEST_URI_BYTES {
         return Err(io::Error::new(
@@ -35,56 +50,32 @@ pub async fn read_request(
           format!("request URI exceeds {MAX_REQUEST_URI_BYTES} bytes"),
         ));
       }
-
-      if let Some(position) = request_end {
-        let request = std::str::from_utf8(&request[..position])
-          .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
-        let mut url = parse_uri(request)
-          .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
-
-        if url.path().is_empty() {
-          url.set_path("/");
-        }
-
-        return Ok(Some(url));
-      }
     }
-  };
-
-  with_timeout(timeout, read).await?
+  })
+  .await?
 }
 
 pub fn parse_uri(request: &str) -> Result<Url, String> {
-  if !valid_uri_characters(request, false) {
-    return Err("request URI contains invalid syntax".into());
-  }
+  let mut url = Url::parse(request).map_err(|error| error.to_string())?;
+  // Url normalises input, so validate the original request as well.
+  let original = UriAbsoluteStr::new(request)
+    .map_err(|_| "request URI contains invalid syntax")?;
 
-  if let Some((_, remainder)) = request.split_once(':') {
-    let path_and_query = if let Some(authority) = remainder.strip_prefix("//") {
-      let end = authority.find(['/', '?']).unwrap_or(authority.len());
-
-      if authority[..end].contains('@') {
-        return Err("request URI must not contain userinfo".into());
-      }
-
-      &authority[end..]
-    } else {
-      remainder
-    };
-
-    if path_and_query.contains(['[', ']']) {
-      return Err("request URI contains an unescaped bracket".into());
-    }
-  }
-
-  let url = Url::parse(request).map_err(|error| error.to_string())?;
-
-  if !url.username().is_empty() || url.password().is_some() {
+  if original
+    .authority_components()
+    .is_some_and(|authority| authority.userinfo().is_some())
+    || !url.username().is_empty()
+    || url.password().is_some()
+  {
     return Err("request URI must not contain userinfo".into());
   }
 
   if url.scheme() == "gemini" && url.host_str().is_none_or(str::is_empty) {
     return Err("Gemini request URI requires a host".into());
+  }
+
+  if url.path().is_empty() {
+    url.set_path("/");
   }
 
   Ok(url)

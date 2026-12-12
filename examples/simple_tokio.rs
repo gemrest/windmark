@@ -1,5 +1,3 @@
-//! `cargo run --example simple_tokio --features tokio`
-
 #[windmark::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
   windmark::router::Router::new()

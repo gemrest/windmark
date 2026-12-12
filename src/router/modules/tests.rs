@@ -1,4 +1,4 @@
-use super::{HookPhase, ModuleRegistry, Scheduling};
+use super::{HookPhase, ModuleRegistry};
 use crate::{
   context::HookContext,
   module::{AsyncModule, Module},
@@ -7,7 +7,7 @@ use crate::{
 };
 use std::{
   sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, Ordering},
     mpsc,
     Arc,
     Mutex,
@@ -33,8 +33,8 @@ impl Module for SchedulingProbe {}
 #[async_trait::async_trait]
 impl AsyncModule for SchedulingProbe {}
 
-#[test]
-fn shared_synchronous_modules_allow_overlapping_invocations() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_synchronous_modules_allow_overlapping_invocations() {
   struct SignalingModule(mpsc::Sender<()>);
 
   impl Module for SignalingModule {
@@ -64,7 +64,7 @@ fn shared_synchronous_modules_allow_overlapping_invocations() {
   let (signal, progress) = mpsc::channel();
   let (entered, entry) = mpsc::channel();
   let (release, resume) = mpsc::channel();
-  let registry = ModuleRegistry::default();
+  let registry = Arc::new(ModuleRegistry::default());
 
   registry.register(SignalingModule(signal));
   registry.register(BlockingModule {
@@ -75,21 +75,23 @@ fn shared_synchronous_modules_allow_overlapping_invocations() {
   registry.set_concurrent(true);
 
   let first_registry = registry.clone();
-  let first = std::thread::spawn(move || {
-    first_registry.run_synchronous(&hook_context(), HookPhase::PreRoute);
+  let first = tokio::spawn(async move {
+    first_registry
+      .run(&hook_context(), HookPhase::PreRoute)
+      .await;
   });
 
   progress.recv_timeout(HOOK_TIMEOUT).unwrap();
   entry.recv_timeout(HOOK_TIMEOUT).unwrap();
 
-  let second = std::thread::spawn(move || {
-    registry.run_synchronous(&hook_context(), HookPhase::PreRoute);
+  let second = tokio::spawn(async move {
+    registry.run(&hook_context(), HookPhase::PreRoute).await;
   });
   let advanced = progress.recv_timeout(HOOK_TIMEOUT);
 
-  second.join().unwrap();
+  second.await.unwrap();
   release.send(()).unwrap();
-  first.join().unwrap();
+  first.await.unwrap();
   advanced.expect("the first module was blocked by the second module");
 }
 
@@ -110,93 +112,33 @@ fn module_scheduling_options_are_shared_across_router_clones() {
   assert!(!cloned.request_handler.modules.is_concurrent());
 }
 
-#[test]
-fn synchronous_hook_phases_take_exclusive_or_shared_permits() {
-  struct PermitProbe {
-    scheduling: Arc<Scheduling>,
-    checks:     Arc<AtomicUsize>,
-  }
-
-  impl Module for PermitProbe {
-    fn on_pre_route(&self, _: &HookContext) {
-      let permits = &self.scheduling.synchronous_permits;
-
-      if self.scheduling.concurrent.load(Ordering::Relaxed) {
-        assert!(permits.try_read().is_ok());
-        assert!(permits.try_write().is_err());
-      } else {
-        assert!(permits.try_read().is_err());
-      }
-
-      self.checks.fetch_add(1, Ordering::Relaxed);
-    }
-  }
-
-  let registry = ModuleRegistry::default();
-  let checks = Arc::new(AtomicUsize::new(0));
-
-  registry.register(PermitProbe {
-    scheduling: registry.scheduling.clone(),
-    checks:     checks.clone(),
-  });
-  registry.run_synchronous(&hook_context(), HookPhase::PreRoute);
-  registry.set_concurrent(true);
-  registry.run_synchronous(&hook_context(), HookPhase::PreRoute);
-  assert_eq!(checks.load(Ordering::Relaxed), 2);
-}
-
-#[cfg_attr(feature = "tokio", tokio::test(flavor = "current_thread"))]
-#[cfg_attr(feature = "async-std", async_std::test)]
-async fn exclusive_async_phases_wait_for_existing_concurrent_phases() {
-  use std::{future::Future, pin::pin, task::Poll};
+#[tokio::test]
+async fn exclusive_phases_wait_for_existing_concurrent_phases() {
+  use futures_util::FutureExt;
 
   let registry = ModuleRegistry::default();
   let context = hook_context();
 
-  registry.register_async(SchedulingProbe).await;
+  registry.register(SchedulingProbe);
+  registry.register_async(SchedulingProbe);
 
-  for phase in [HookPhase::PreRoute, HookPhase::PostRoute] {
-    let shared = registry.scheduling.asynchronous_permits.read().await;
-    let mut dispatch = pin!(registry.run_asynchronous(&context, phase));
+  for group in [&registry.asynchronous, &registry.synchronous] {
+    let shared = group.permits.read().await;
 
-    std::future::poll_fn(|context| {
-      assert!(dispatch.as_mut().poll(context).is_pending());
-      Poll::Ready(())
-    })
-    .await;
+    for phase in [HookPhase::PreRoute, HookPhase::PostRoute] {
+      registry.set_concurrent(true);
+      assert!(registry.run(&context, phase).now_or_never().is_some());
+      registry.set_concurrent(false);
+      assert!(registry.run(&context, phase).now_or_never().is_none());
+    }
+
     drop(shared);
 
-    dispatch.await;
+    registry.run(&context, HookPhase::PreRoute).await;
   }
-
-  registry.set_concurrent(true);
-
-  let shared = registry.scheduling.asynchronous_permits.read().await;
-  let mut concurrent =
-    pin!(registry.run_asynchronous(&context, HookPhase::PreRoute));
-
-  std::future::poll_fn(|context| {
-    assert!(concurrent.as_mut().poll(context).is_ready());
-    Poll::Ready(())
-  })
-  .await;
-  registry.set_concurrent(false);
-
-  let mut exclusive =
-    pin!(registry.run_asynchronous(&context, HookPhase::PostRoute));
-
-  std::future::poll_fn(|context| {
-    assert!(exclusive.as_mut().poll(context).is_pending());
-    Poll::Ready(())
-  })
-  .await;
-  drop(shared);
-
-  exclusive.await;
 }
 
-#[cfg_attr(feature = "tokio", tokio::test(flavor = "current_thread"))]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test]
 async fn attached_modules_record_their_type_names() {
   struct Named;
 
@@ -210,13 +152,41 @@ async fn attached_modules_record_their_type_names() {
   router.attach(Named);
   router.attach_async(Named).await;
 
-  let async_name =
-    router.request_handler.modules.asynchronous.lock().await[0].name;
+  let modules = &router.request_handler.modules;
 
-  assert!(
-    router.request_handler.modules.synchronous.lock().unwrap()[0]
-      .name
-      .ends_with("::Named")
-  );
-  assert!(async_name.ends_with("::Named"));
+  for group in [&modules.synchronous, &modules.asynchronous] {
+    assert!(group.entries()[0].name.ends_with("::Named"));
+  }
+}
+
+#[tokio::test]
+async fn a_panic_while_creating_a_hook_disables_only_that_module() {
+  use futures_util::FutureExt;
+  use std::{future::Future, panic::AssertUnwindSafe, pin::Pin};
+
+  struct Eager;
+
+  impl AsyncModule for Eager {
+    fn on_pre_route<'module, 'context, 'future>(
+      &'module self,
+      _: &'context HookContext,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'future>>
+    where
+      'module: 'future,
+      'context: 'future,
+      Self: 'future,
+    {
+      panic!("creating the hook failed");
+    }
+  }
+
+  let registry = ModuleRegistry::default();
+  let context = hook_context();
+
+  registry.register_async(Eager);
+
+  let first = registry.run(&context, HookPhase::PreRoute);
+
+  assert!(AssertUnwindSafe(first).catch_unwind().await.is_err());
+  registry.run(&context, HookPhase::PreRoute).await;
 }

@@ -1,59 +1,51 @@
 use super::{
-  connection_limits::ConnectionLimits,
+  connection_limits::{with_timeout, ConnectionLimits},
   modules::{HookPhase, ModuleRegistry},
-  partials::PartialRegistry,
   request::read_request,
   response_encoding::{encode_response, render_footer, render_header},
   routes::Routes,
+  tls::TlsStream,
+  Partials,
 };
 use crate::{
   context::{ErrorContext, HookContext, RouteContext},
   handler::{ErrorResponse, PostRouteHook, PreRouteHook},
   response::Response,
-  runtime::{with_timeout, AsyncWriteExt, TlsStream},
 };
-use std::{error::Error, io::ErrorKind, sync::Arc};
+use std::{io, sync::Arc};
+use tokio::io::AsyncWriteExt;
 
 #[derive(Clone)]
 pub struct RequestHandler {
   pub routes:                    Routes,
   pub error_handler:             Arc<dyn ErrorResponse>,
-  pub headers:                   PartialRegistry,
-  pub footers:                   PartialRegistry,
   pub pre_route_callback:        Arc<dyn PreRouteHook>,
   pub post_route_callback:       Arc<dyn PostRouteHook>,
   pub character_set:             String,
   pub comma_separated_languages: String,
-  pub modules:                   ModuleRegistry,
+  pub modules:                   Arc<ModuleRegistry>,
   pub connection_limits:         ConnectionLimits,
 }
 
 impl RequestHandler {
-  pub fn snapshot(&self) -> Self {
-    Self {
-      headers: self.headers.detached(),
-      footers: self.footers.detached(),
-      ..self.clone()
-    }
-  }
-
-  pub async fn handle(
+  pub(super) async fn handle(
     &self,
     stream: &mut TlsStream,
-  ) -> Result<(), Box<dyn Error>> {
+    partials: &Partials,
+  ) -> io::Result<()> {
     let url = match read_request(stream, self.connection_limits.request_timeout)
       .await
     {
       Ok(Some(url)) => url,
       Ok(None) => return Ok(()),
-      Err(error) if error.kind() == ErrorKind::InvalidData => {
+      Err(error) if error.kind() == io::ErrorKind::InvalidData => {
         let response = format!(
           "59 The server (Windmark) received a bad request: {error}\r\n"
         );
 
-        return self.write(stream, response.as_bytes()).await;
+        return self.write(stream, &[response.into_bytes()]).await;
       }
-      Err(error) => return Err(error.into()),
+      Err(error) => return Err(error),
     };
     let route = self.routes.resolve(url.path());
     let peer_address = stream.get_ref().peer_addr().ok();
@@ -75,8 +67,8 @@ impl RequestHandler {
         parameters: route.parameters,
         certificate: peer_certificate,
       };
-      let header = render_header(&self.headers.current(), &route_context);
-      let footer = render_footer(&self.footers.current(), &route_context);
+      let header = render_header(&partials.headers, &route_context);
+      let footer = render_footer(&partials.footers, &route_context);
 
       (route.handler.call(route_context).await, header, footer)
     } else {
@@ -110,15 +102,16 @@ impl RequestHandler {
   async fn write(
     &self,
     stream: &mut TlsStream,
-    bytes: &[u8],
-  ) -> Result<(), Box<dyn Error>> {
-    with_timeout(
-      self.connection_limits.write_timeout,
-      stream.write_all(bytes),
-    )
-    .await??;
+    chunks: &[Vec<u8>],
+  ) -> io::Result<()> {
+    with_timeout(self.connection_limits.write_timeout, async {
+      for chunk in chunks {
+        stream.write_all(chunk).await?;
+      }
 
-    Ok(())
+      Ok(())
+    })
+    .await?
   }
 }
 
@@ -133,15 +126,13 @@ impl Default for RequestHandler {
           )
         }
       }),
-      headers:                   PartialRegistry::default(),
-      footers:                   PartialRegistry::default(),
       pre_route_callback:        Arc::new((|_| {}) as fn(&HookContext)),
       post_route_callback:       Arc::new(
         (|_, _: &mut Response| {}) as fn(&HookContext, &mut Response),
       ),
       character_set:             "utf-8".to_string(),
       comma_separated_languages: "en".to_string(),
-      modules:                   ModuleRegistry::default(),
+      modules:                   Arc::default(),
       connection_limits:         ConnectionLimits::default(),
     }
   }

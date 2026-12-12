@@ -4,22 +4,23 @@ use crate::{
   module::{AsyncModule, Module},
   response::Response,
   router_option::RouterOption,
-  runtime::TcpListener,
 };
 use openssl::ssl::SslAcceptor;
-use std::{error::Error, future::IntoFuture, sync::Arc};
+use std::{
+  error::Error,
+  future::IntoFuture,
+  sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
+use tokio::net::TcpListener;
 
 mod connection_limits;
-mod connections;
 mod modules;
-mod partials;
 mod request;
 mod request_handler;
 mod response_encoding;
 mod routes;
 mod server;
 mod tls;
-mod uri;
 
 pub use connection_limits::ConnectionLimits;
 use request_handler::RequestHandler;
@@ -34,12 +35,23 @@ use tls::{PemSource, TlsConfiguration};
 #[derive(Clone)]
 pub struct Router {
   request_handler:  RequestHandler,
+  partials:         Arc<Mutex<Partials>>,
   tls:              TlsConfiguration,
   port:             u16,
   listener_address: String,
 }
 
+#[derive(Clone, Default)]
+struct Partials {
+  headers: Vec<Arc<dyn Partial>>,
+  footers: Vec<Arc<dyn Partial>>,
+}
+
 impl Router {
+  fn partials(&self) -> MutexGuard<'_, Partials> {
+    self.partials.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+
   /// Create a new `Router`.
   ///
   /// # Examples
@@ -216,7 +228,7 @@ impl Router {
   /// );
   /// ```
   pub fn add_header(&mut self, handler: impl Partial + 'static) -> &mut Self {
-    self.request_handler.headers.add(handler);
+    self.partials().headers.push(Arc::new(handler));
 
     self
   }
@@ -233,25 +245,24 @@ impl Router {
   /// );
   /// ```
   pub fn add_footer(&mut self, handler: impl Partial + 'static) -> &mut Self {
-    self.request_handler.footers.add(handler);
+    self.partials().footers.push(Arc::new(handler));
 
     self
   }
 
   /// Run the `Router` and wait for requests.
   ///
-  /// Under the default Tokio runtime, the server runs until it receives an
-  /// interrupt (Ctrl+C / SIGINT), at which point it stops accepting new
-  /// connections and drains for the configured period before returning. The
-  /// default drain period is zero. If the interrupt handler cannot be
-  /// installed, the error is logged and the server runs until the process
-  /// terminates, as it does under `async-std`. Use `run_until` for
+  /// Ctrl+C stops new connections and starts the configured drain period,
+  /// which defaults to zero. If the interrupt handler cannot be installed,
+  /// the server logs the error and continues serving. Use `run_until` for
   /// application-controlled shutdown.
   ///
   /// # Examples
   ///
   /// ```rust
-  /// windmark::router::Router::new().run(); 
+  /// # async fn serve(mut router: windmark::router::Router) -> Result<(), Box<dyn std::error::Error>> {
+  /// router.run().await
+  /// # }
   /// ```
   ///
   /// # Errors
@@ -327,12 +338,15 @@ impl Router {
     let listener =
       TcpListener::bind(format!("{}:{}", self.listener_address, self.port))
         .await?;
-    let handler = Arc::new(self.request_handler.snapshot());
+    let handler = Arc::new(server::ConnectionHandler {
+      requests: self.request_handler.clone(),
+      partials: self.partials().clone(),
+      acceptor,
+    });
 
     Ok(Server {
       listener,
       handler,
-      acceptor,
     })
   }
 
@@ -507,7 +521,7 @@ impl Router {
     mut module: impl AsyncModule + 'static,
   ) -> &mut Self {
     module.on_attach(self).await;
-    self.request_handler.modules.register_async(module).await;
+    self.request_handler.modules.register_async(module);
 
     self
   }
@@ -738,6 +752,7 @@ impl Default for Router {
   fn default() -> Self {
     Self {
       request_handler:  RequestHandler::default(),
+      partials:         Arc::default(),
       tls:              TlsConfiguration::default(),
       port:             1965,
       listener_address: "0.0.0.0".to_string(),

@@ -5,6 +5,8 @@ use openssl::{
 };
 use std::{error::Error, sync::Arc, time};
 
+pub(super) type TlsStream = tokio_openssl::SslStream<tokio::net::TcpStream>;
+
 #[derive(Clone)]
 pub enum PemSource {
   File(String),

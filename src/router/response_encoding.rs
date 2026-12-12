@@ -3,10 +3,12 @@ use crate::{
   handler::Partial,
   response::{Response, SUCCESS},
 };
+use iri_string::types::UriReferenceStr;
 use log::error;
 use std::{fmt::Write, sync::Arc};
 
-const ENCODING_FAILURE: &str = "The server could not encode the response";
+const ENCODING_FAILURE: &[u8] =
+  b"40 The server could not encode the response\r\n";
 
 pub fn encode_response(
   content: Response,
@@ -14,21 +16,20 @@ pub fn encode_response(
   default_languages: &str,
   header: &str,
   footer: &str,
-) -> Vec<u8> {
-  let (content, status_line) =
+) -> [Vec<u8>; 2] {
+  let mut line =
     match status_line(&content, default_character_set, default_languages) {
-      Ok(line) => (content, line),
+      Ok(line) => line,
       Err(error) => {
         error!("response encoding error: {error}");
 
-        let failure = Response::temporary_failure(ENCODING_FAILURE);
-        let line = format!("{} {ENCODING_FAILURE}", failure.status());
-
-        (failure, line)
+        return [ENCODING_FAILURE.to_vec(), Vec::new()];
       }
     };
 
-  serialize_response(content, &status_line, header, footer)
+  line.push_str("\r\n");
+
+  [line.into_bytes(), content.serialize_body(header, footer)]
 }
 
 pub fn render_header(
@@ -56,24 +57,6 @@ pub fn render_footer(
     .join("\n")
 }
 
-fn serialize_response(
-  content: Response,
-  status_line: &str,
-  header: &str,
-  footer: &str,
-) -> Vec<u8> {
-  let mut response = Vec::with_capacity(
-    status_line.len() + content.body_capacity(header, footer) + 2,
-  );
-
-  response.extend_from_slice(status_line.as_bytes());
-  response.extend_from_slice(b"\r\n");
-  content.append_body(&mut response, header, footer);
-  drop(content);
-
-  response
-}
-
 fn status_line(
   content: &Response,
   default_character_set: &str,
@@ -88,7 +71,7 @@ fn status_line(
     return Ok(format!("{SUCCESS} {metadata}"));
   }
 
-  if !matches!(status, 10 | 11 | 30 | 31 | 40..=44 | 50..=53 | 59..=62) {
+  if !content.has_metadata_status() {
     return Err("undefined response status");
   }
 
@@ -107,7 +90,7 @@ fn status_line(
     return Err("input prompts and redirect targets must not be empty");
   }
 
-  if matches!(status, 30 | 31) && !super::uri::valid_uri_reference(metadata) {
+  if matches!(status, 30 | 31) && UriReferenceStr::new(metadata).is_err() {
     return Err("invalid redirect URI reference");
   }
 

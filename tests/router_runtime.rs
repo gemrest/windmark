@@ -195,35 +195,14 @@ async fn serve_bound_requests(
   shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) {
   let address = bound.local_addr().unwrap();
-  #[cfg(feature = "tokio")]
-  let server = tokio::spawn(async move { bound.run_until(shutdown).await });
-  #[cfg(feature = "async-std")]
-  let server =
-    async_std::task::spawn(async move { bound.run_until(shutdown).await });
-  #[cfg(feature = "tokio")]
-  let run_client = tokio::task::spawn_blocking;
-  #[cfg(feature = "async-std")]
-  let run_client = async_std::task::spawn_blocking;
-  let client = run_client(move || client(address));
-  #[cfg(feature = "tokio")]
-  let result = client.await;
+  let server = tokio::spawn(bound.run_until(shutdown));
+  let result = tokio::task::spawn_blocking(move || client(address)).await;
 
-  #[cfg(feature = "async-std")]
-  client.await;
-
-  #[cfg(feature = "tokio")]
   server.abort();
-  #[cfg(feature = "async-std")]
-  server.cancel().await;
-  #[cfg(feature = "tokio")]
   result.unwrap();
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn callbacks_partials_and_case_folding_keep_their_existing_order() {
   let events: Events = Arc::default();
   let mut router = Router::new();
@@ -322,18 +301,14 @@ async fn callbacks_partials_and_case_folding_keep_their_existing_order() {
   );
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn request_framing_handles_split_characters_and_terminates_errors() {
   let mut router = Router::new();
 
   router.mount("/caf%C3%A9", |_| Response::success("accepted"));
-  router.set_error_handler(|_| Response::success("accepted"));
+  router.set_error_handler(|_| Response::not_found("unmatched"));
   serve_requests(router, |address| {
-    let success = b"20 text/gemini; charset=utf-8; lang=en\r\naccepted\n";
+    let unmatched = b"51 unmatched\r\n";
     let invalid_utf8 = b"gemini://localhost/\xff";
     let invalid_url = "relative";
     let utf8_error = format!(
@@ -351,7 +326,7 @@ async fn request_framing_handles_split_characters_and_terminates_errors() {
     request_chunks(
       address,
       &[b"gemini://localhost/caf%C", b"3%A9\r", b"\n"],
-      success,
+      b"20 text/gemini; charset=utf-8; lang=en\r\naccepted\n",
     );
     request_chunks(address, &[invalid_utf8, b"\r\n"], utf8_error.as_bytes());
     request_chunks(
@@ -359,12 +334,12 @@ async fn request_framing_handles_split_characters_and_terminates_errors() {
       &[invalid_url.as_bytes(), b"\r\n"],
       url_error.as_bytes(),
     );
-    request_chunks(address, &[maximum_url.as_bytes(), b"\r", b"\n"], success);
+    request_chunks(address, &[maximum_url.as_bytes(), b"\r", b"\n"], unmatched);
 
     let mut followed_by_extra_bytes = b"gemini://localhost/\r\n".to_vec();
 
     followed_by_extra_bytes.extend_from_slice(&[b'x'; 1024]);
-    request_chunks(address, &[&followed_by_extra_bytes], success);
+    request_chunks(address, &[&followed_by_extra_bytes], unmatched);
     request_chunks(
       address,
       &[maximum_url.as_bytes(), b"a\r\n"],
@@ -374,11 +349,7 @@ async fn request_framing_handles_split_characters_and_terminates_errors() {
   .await;
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cloned_routers_retain_partials_and_running_servers_keep_their_snapshot(
 ) {
   let mut router = Router::new();
@@ -416,43 +387,11 @@ async fn cloned_routers_retain_partials_and_running_servers_keep_their_snapshot(
   }
 }
 
-#[derive(Default)]
-struct HookGate {
-  state: std::sync::Mutex<(bool, Option<std::task::Waker>)>,
-}
-
-impl HookGate {
-  fn release(&self) {
-    let mut state = self.state.lock().unwrap();
-
-    state.0 = true;
-
-    if let Some(waker) = state.1.take() {
-      waker.wake();
-    }
-  }
-
-  async fn wait_async(&self) {
-    std::future::poll_fn(|context| {
-      let mut state = self.state.lock().unwrap();
-
-      if state.0 {
-        std::task::Poll::Ready(())
-      } else {
-        state.1 = Some(context.waker().clone());
-
-        std::task::Poll::Pending
-      }
-    })
-    .await;
-  }
-}
-
 struct GatedModule {
   second:     bool,
   post_route: bool,
-  gate:       Arc<HookGate>,
-  route_gate: Arc<HookGate>,
+  gate:       Arc<tokio::sync::Notify>,
+  route_gate: Arc<tokio::sync::Notify>,
   entered:    std::sync::mpsc::Sender<()>,
   progressed: std::sync::mpsc::Sender<()>,
   events:     Arc<Mutex<Vec<(bool, String)>>>,
@@ -472,7 +411,7 @@ impl GatedModule {
 
     if self.second && context.url.path() == "/first" {
       self.entered.send(()).unwrap();
-      self.route_gate.release();
+      self.route_gate.notify_one();
 
       return true;
     }
@@ -489,27 +428,23 @@ impl GatedModule {
 impl AsyncModule for GatedModule {
   async fn on_pre_route(&self, context: &HookContext) {
     if self.enter(context, false) {
-      self.gate.wait_async().await;
+      self.gate.notified().await;
     }
   }
 
   async fn on_post_route(&self, context: &HookContext) {
     if self.enter(context, true) {
-      self.gate.wait_async().await;
+      self.gate.notified().await;
     }
   }
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shared_async_modules_allow_progress_in_both_hook_phases() {
   for post_route in [false, true] {
     let mut router = Router::new();
-    let gate = Arc::new(HookGate::default());
-    let route_gate = Arc::new(HookGate::default());
+    let gate = Arc::new(tokio::sync::Notify::default());
+    let route_gate = Arc::new(tokio::sync::Notify::default());
     let (route_entered, route_entry) = std::sync::mpsc::channel();
     let events = Arc::new(Mutex::new(Vec::new()));
     let (entered, entry) = std::sync::mpsc::channel();
@@ -527,7 +462,7 @@ async fn shared_async_modules_allow_progress_in_both_hook_phases() {
       async move {
         if post_route {
           route_entered.send(()).unwrap();
-          route_wait.wait_async().await;
+          route_wait.notified().await;
         }
 
         Response::success("BODY")
@@ -584,7 +519,7 @@ async fn shared_async_modules_allow_progress_in_both_hook_phases() {
       let progressed = progress.recv_timeout(Duration::from_secs(5));
 
       second.join().unwrap();
-      gate.release();
+      gate.notify_one();
       first.join().unwrap();
       progressed.expect("the second request did not reach the first module");
       assert_eq!(
@@ -634,11 +569,7 @@ impl AsyncModule for PanickingAsyncModule {
   }
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn poisoned_modules_are_skipped_without_disabling_other_modules() {
   for (asynchronous, post_route) in
     [(false, false), (false, true), (true, false), (true, true)]
@@ -697,16 +628,13 @@ mod named_routes {
   }
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn index_route_attributes_preserve_names_and_select_the_root_path() {
   let mut capsule = named_routes::Capsule::new();
 
   serve_requests(capsule.router().clone(), |address| {
     for (path, body) in [
+      ("", "INDEX"),
       ("/", "INDEX"),
       ("/about", "ABOUT"),
       ("/__router_index", "ORDINARY"),
@@ -722,18 +650,7 @@ async fn index_route_attributes_preserve_names_and_select_the_root_path() {
   .await;
 }
 
-async fn pause(duration: Duration) {
-  #[cfg(feature = "tokio")]
-  tokio::time::sleep(duration).await;
-  #[cfg(feature = "async-std")]
-  async_std::task::sleep(duration).await;
-}
-
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connection_deadlines_release_stalled_handshakes_and_requests() {
   let mut router = Router::new();
   let mut limits = windmark::router::ConnectionLimits::default();
@@ -780,11 +697,7 @@ async fn connection_deadlines_release_stalled_handshakes_and_requests() {
   .await;
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connection_admission_caps_active_handlers() {
   use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -805,7 +718,7 @@ async fn connection_admission_caps_active_handlers() {
       let count = active.fetch_add(1, Ordering::SeqCst) + 1;
 
       peak.fetch_max(count, Ordering::SeqCst);
-      pause(Duration::from_millis(40)).await;
+      tokio::time::sleep(Duration::from_millis(40)).await;
       active.fetch_sub(1, Ordering::SeqCst);
 
       Response::success("ready")
@@ -839,11 +752,7 @@ async fn connection_admission_caps_active_handlers() {
   .await;
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_drains_completed_handlers_and_cancels_unfinished_handlers() {
   use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -854,7 +763,7 @@ async fn shutdown_drains_completed_handlers_and_cancels_unfinished_handlers() {
   }
 
   for finish in [true, false] {
-    let started = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(tokio::sync::Notify::new());
     let stopping = started.clone();
     let dropped = Arc::new(AtomicBool::new(false));
     let observed = dropped.clone();
@@ -869,10 +778,10 @@ async fn shutdown_drains_completed_handlers_and_cancels_unfinished_handlers() {
       let started = started.clone();
 
       async move {
-        started.store(true, Ordering::SeqCst);
+        started.notify_one();
 
         if finish {
-          pause(Duration::from_millis(10)).await;
+          tokio::time::sleep(Duration::from_millis(10)).await;
         } else {
           std::future::pending::<()>().await;
         }
@@ -905,21 +814,57 @@ async fn shutdown_drains_completed_handlers_and_cancels_unfinished_handlers() {
 
         assert!(observed.load(Ordering::SeqCst));
       },
-      async move {
-        while !stopping.load(Ordering::SeqCst) {
-          pause(Duration::from_millis(1)).await;
-        }
-      },
+      async move { stopping.notified().await },
     )
     .await;
   }
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test]
+async fn dropping_the_server_cancels_an_active_handler() {
+  let started = Arc::new(tokio::sync::Notify::new());
+  let entered = started.clone();
+  let mut router = Router::new();
+
+  router.set_listener_address("127.0.0.1");
+  router.set_port(0);
+  router.set_ssl_acceptor(acceptor());
+  router.mount("/", move |_| {
+    let entered = entered.clone();
+
+    async move {
+      entered.notify_one();
+
+      std::future::pending::<Response>().await
+    }
+  });
+
+  let server = router.bind().await.unwrap();
+  let address = server.local_addr().unwrap();
+  let task = tokio::spawn(server.run_until(std::future::pending()));
+  let client = tokio::task::spawn_blocking(move || {
+    let mut stream = connect(address);
+
+    stream.write_all(b"gemini://localhost/\r\n").unwrap();
+
+    stream.read(&mut [0])
+  });
+
+  tokio::time::timeout(Duration::from_secs(5), started.notified())
+    .await
+    .unwrap();
+  task.abort();
+  assert!(task.await.unwrap_err().is_cancelled());
+
+  let result = tokio::time::timeout(Duration::from_secs(2), client)
+    .await
+    .unwrap()
+    .unwrap();
+
+  assert!(result.is_err() || matches!(result, Ok(0)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invalid_response_headers_become_complete_failure_responses() {
   let mut router = Router::new();
 
@@ -943,11 +888,7 @@ async fn invalid_response_headers_become_complete_failure_responses() {
   .await;
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn startup_preserves_an_existing_logger() {
   struct Logger;
 
@@ -978,11 +919,7 @@ async fn startup_preserves_an_existing_logger() {
   }
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn write_deadlines_release_connections_when_clients_stop_reading() {
   use std::num::NonZeroUsize;
   use windmark::router::ConnectionLimits;
@@ -1020,11 +957,7 @@ async fn write_deadlines_release_connections_when_clients_stop_reading() {
   .await;
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bound_servers_own_their_ports_and_report_binding_errors() {
   let mut router = Router::new();
 
@@ -1050,11 +983,7 @@ async fn bound_servers_own_their_ports_and_report_binding_errors() {
   assert_eq!(listener.local_addr().unwrap(), address);
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn binding_captures_routes_but_preserves_shared_module_registration() {
   let mut router = Router::new();
   let events: Events = Arc::default();
@@ -1109,12 +1038,8 @@ async fn binding_captures_routes_but_preserves_shared_module_registration() {
   );
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
-async fn default_acceptor_supports_modern_tls_and_rejects_obsolete_choices() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_acceptor_identifies_clients_and_enforces_modern_tls() {
   use openssl::ssl::SslVersion;
 
   let credentials = acceptor();
@@ -1145,12 +1070,42 @@ async fn default_acceptor_supports_modern_tls_and_rejects_obsolete_choices() {
   router.set_listener_address("127.0.0.1");
   router.set_port(0);
   router.mount("/", |_| Response::success("ready"));
+  router.mount("/identity", |context| {
+    if let Some(certificate) = context.certificate {
+      Response::binary_success(
+        certificate.to_der().unwrap(),
+        "application/pkix-cert",
+      )
+    } else {
+      Response::client_certificate_required("Identify yourself")
+    }
+  });
 
   let bound = router.bind().await.unwrap();
 
   serve_bound_requests(
     bound,
     |address| {
+      let client = acceptor();
+      let certificate = client.context().certificate().unwrap();
+      let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
+
+      connector.set_verify(SslVerifyMode::NONE);
+      connector.set_certificate(certificate).unwrap();
+      connector
+        .set_private_key(client.context().private_key().unwrap())
+        .unwrap();
+
+      let connection = connector
+        .build()
+        .connect("localhost", connect_tcp(address))
+        .unwrap();
+      let mut expected = b"20 application/pkix-cert\r\n".to_vec();
+
+      expected.extend(certificate.to_der().unwrap());
+      exchange(connection, &[b"gemini://localhost/identity\r\n"], &expected);
+      request(address, "/identity", b"60 Identify yourself\r\n");
+
       for (version, cipher, accepted) in [
         (SslVersion::TLS1_2, "ECDHE-ECDSA-AES128-GCM-SHA256", true),
         (SslVersion::TLS1_3, "DEFAULT", true),
@@ -1184,14 +1139,13 @@ async fn default_acceptor_supports_modern_tls_and_rejects_obsolete_choices() {
   .await;
 }
 
-#[cfg_attr(
-  feature = "tokio",
-  tokio::test(flavor = "multi_thread", worker_threads = 2)
-)]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn protocol_validation_and_normalization_apply_on_the_wire() {
   let mut router = Router::new();
 
+  router.mount("/literal/{{braces}}/{Name}.PNG", |context| {
+    Response::success(context.parameters.get("Name").unwrap())
+  });
   router.mount("/redirect", |_| Response::temporary_redirect("1:foo"));
   router.mount("/authority", |_| {
     Response::temporary_redirect("gemini://a@b@c/")
@@ -1232,6 +1186,11 @@ async fn protocol_validation_and_normalization_apply_on_the_wire() {
       );
     }
 
+    request(
+      address,
+      "/literal/%7bbraces%7D/Alice.PNG",
+      b"20 text/gemini; charset=utf-8; lang=en\r\nAlice\n",
+    );
     request(
       address,
       "/encoded",

@@ -1,10 +1,16 @@
 //! This module provides the response type returned by handlers.
 
-macro_rules! response {
-  ($name:ident, $status:expr) => {
-    pub fn $name<S>(content: S) -> Self
-    where S: Into<String> + AsRef<str> {
-      Self::new($status, content.into())
+macro_rules! metadata_responses {
+  ($($name:ident = $status:literal),+ $(,)?) => {
+    $(
+      pub fn $name<S>(content: S) -> Self
+      where S: Into<String> + AsRef<str> {
+        Self::new($status, content)
+      }
+    )+
+
+    pub(crate) const fn has_metadata_status(&self) -> bool {
+      matches!(self.status, $($status)|+)
     }
   };
 }
@@ -35,39 +41,25 @@ enum Payload {
 }
 
 impl Response {
-  response!(input, 10);
-
-  response!(sensitive_input, 11);
-
-  response!(temporary_redirect, 30);
-
-  response!(permanent_redirect, 31);
-
-  response!(temporary_failure, 40);
-
-  response!(server_unavailable, 41);
-
-  response!(cgi_error, 42);
-
-  response!(proxy_error, 43);
-
-  response!(slow_down, 44);
-
-  response!(permanent_failure, 50);
-
-  response!(not_found, 51);
-
-  response!(gone, 52);
-
-  response!(proxy_refused, 53);
-
-  response!(bad_request, 59);
-
-  response!(client_certificate_required, 60);
-
-  response!(certificate_not_authorised, 61);
-
-  response!(certificate_not_valid, 62);
+  metadata_responses! {
+    input = 10,
+    sensitive_input = 11,
+    temporary_redirect = 30,
+    permanent_redirect = 31,
+    temporary_failure = 40,
+    server_unavailable = 41,
+    cgi_error = 42,
+    proxy_error = 43,
+    slow_down = 44,
+    permanent_failure = 50,
+    not_found = 51,
+    gone = 52,
+    proxy_refused = 53,
+    bad_request = 59,
+    client_certificate_required = 60,
+    certificate_not_authorised = 61,
+    certificate_not_valid = 62,
+  }
 
   #[allow(clippy::needless_pass_by_value)]
   pub fn success(content: impl ToString) -> Self {
@@ -91,11 +83,10 @@ impl Response {
   #[cfg(feature = "auto-deduce-mime")]
   #[must_use]
   pub fn binary_success_auto(content: &[u8]) -> Self {
-    let mut response = Self::new(AUTOMATIC_BINARY_SUCCESS, String::new());
+    let mut response =
+      Self::binary_success(content, tree_magic_mini::from_u8(content));
 
-    response.with_mime(tree_magic_mini::from_u8(content));
-
-    response.payload = Payload::Binary(content.to_vec());
+    response.status = AUTOMATIC_BINARY_SUCCESS;
 
     response
   }
@@ -118,67 +109,36 @@ impl Response {
   #[doc(hidden)]
   #[must_use]
   pub fn serialize_body(self, header: &str, footer: &str) -> Vec<u8> {
-    if let Payload::Binary(bytes) = self.payload {
-      return bytes;
+    let content = match self.payload {
+      Payload::Binary(bytes) => return bytes,
+      Payload::Text(content) if self.status == SUCCESS => content,
+      Payload::Text(_) => return Vec::new(),
+    };
+    let text = self.mime.as_deref().is_none_or(|mime| {
+      mime
+        .split_once('/')
+        .is_some_and(|(kind, _)| kind.eq_ignore_ascii_case("text"))
+    });
+    let mut body =
+      Vec::with_capacity(header.len() + content.len() + footer.len() + 2);
+
+    if text {
+      append_text(&mut body, header);
+      append_text(&mut body, &content);
+      body.push(b'\n');
+      append_text(&mut body, footer);
+
+      if body.last() != Some(&b'\n') {
+        body.push(b'\n');
+      }
+    } else {
+      body.extend_from_slice(header.as_bytes());
+      body.extend_from_slice(content.as_bytes());
+      body.push(b'\n');
+      body.extend_from_slice(footer.as_bytes());
     }
-
-    let mut body = Vec::with_capacity(self.body_capacity(header, footer));
-
-    self.append_body(&mut body, header, footer);
 
     body
-  }
-
-  pub(crate) const fn body_capacity(
-    &self,
-    header: &str,
-    footer: &str,
-  ) -> usize {
-    match &self.payload {
-      Payload::Text(content) if self.has_text_body() =>
-        header.len() + content.len() + footer.len() + 2,
-      Payload::Binary(bytes) => bytes.len(),
-      Payload::Text(_) => 0,
-    }
-  }
-
-  pub(crate) fn append_body(
-    &self,
-    body: &mut Vec<u8>,
-    header: &str,
-    footer: &str,
-  ) {
-    match &self.payload {
-      Payload::Text(content) if self.has_text_body() => {
-        let text = self.mime.as_deref().is_none_or(|mime| {
-          mime
-            .split_once('/')
-            .is_some_and(|(kind, _)| kind.eq_ignore_ascii_case("text"))
-        });
-
-        if text {
-          append_text(body, header);
-          append_text(body, content);
-        } else {
-          body.extend_from_slice(header.as_bytes());
-          body.extend_from_slice(content.as_bytes());
-        }
-
-        body.push(b'\n');
-
-        if text {
-          append_text(body, footer);
-
-          if body.last() != Some(&b'\n') {
-            body.push(b'\n');
-          }
-        } else {
-          body.extend_from_slice(footer.as_bytes());
-        }
-      }
-      Payload::Binary(bytes) => body.extend_from_slice(bytes),
-      Payload::Text(_) => {}
-    }
   }
 
   pub(crate) const fn is_success(&self) -> bool {

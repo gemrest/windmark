@@ -20,4 +20,4 @@ quote = "1.0.47" # Quasi-quoting
 syn = { version = "3.0.9", features = ["full"] } # Source Code Parsing
 
 [dev-dependencies]
-windmark = { path = "..", default-features = false }
+windmark = { path = ".." }

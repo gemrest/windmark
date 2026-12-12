@@ -1,4 +1,4 @@
-use std::{num::NonZeroUsize, time::Duration};
+use std::{future::Future, io, num::NonZeroUsize, time::Duration};
 
 /// These limits apply to each server when it starts.
 ///
@@ -21,4 +21,17 @@ pub struct ConnectionLimits {
   pub shutdown_timeout:  Option<Duration>,
   /// Active connections may finish during this period after acceptance stops.
   pub drain_timeout:     Duration,
+}
+
+pub(super) async fn with_timeout<F: Future>(
+  duration: Option<Duration>,
+  future: F,
+) -> io::Result<F::Output> {
+  match duration {
+    Some(duration) =>
+      tokio::time::timeout(duration, future).await.map_err(|_| {
+        io::Error::new(io::ErrorKind::TimedOut, "connection deadline elapsed")
+      }),
+    None => Ok(future.await),
+  }
 }

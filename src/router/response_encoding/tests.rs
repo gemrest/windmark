@@ -1,4 +1,4 @@
-use super::{render_footer, serialize_response, status_line};
+use super::{encode_response, render_footer, status_line};
 use crate::{
   context::{Parameters, RouteContext},
   handler::Partial,
@@ -110,7 +110,7 @@ fn response_assembly_preserves_publicly_constructible_states() {
       expected_body
     );
     assert_eq!(
-      serialize_response(response, &status_line, "HEADER", "FOOTER"),
+      encode_response(response, "utf-8", "en", "HEADER", "FOOTER").concat(),
       expected
     );
   }
@@ -118,17 +118,9 @@ fn response_assembly_preserves_publicly_constructible_states() {
   for status in [21, 22] {
     let response = Response::new(status, "ignored");
 
-    assert!(response
-      .clone()
-      .serialize_body("HEADER", "FOOTER")
-      .is_empty());
+    assert_eq!(response.clone().serialize_body("HEADER", "FOOTER"), b"");
     assert_eq!(
-      serialize_response(
-        response,
-        "20 application/octet-stream",
-        "HEADER",
-        "FOOTER"
-      ),
+      encode_response(response, "utf-8", "en", "HEADER", "FOOTER").concat(),
       b"20 application/octet-stream\r\n"
     );
   }

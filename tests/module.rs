@@ -12,17 +12,13 @@ struct Initializer(Arc<Mutex<Vec<&'static str>>>);
 impl AsyncModule for Initializer {
   async fn on_attach(&mut self, router: &mut Router) {
     self.0.lock().unwrap().push("started");
-    #[cfg(feature = "tokio")]
     tokio::task::yield_now().await;
-    #[cfg(feature = "async-std")]
-    async_std::task::yield_now().await;
     router.set_port(0);
     self.0.lock().unwrap().push("finished");
   }
 }
 
-#[cfg_attr(feature = "tokio", tokio::test(flavor = "current_thread"))]
-#[cfg_attr(feature = "async-std", async_std::test)]
+#[tokio::test]
 async fn attachment_awaits_initialization_and_returns_the_router() {
   let events = Arc::new(Mutex::new(Vec::new()));
   let mut router = Router::new();

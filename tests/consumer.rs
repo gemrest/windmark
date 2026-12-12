@@ -10,10 +10,6 @@ fn consumer_api_matches_expected_behavior() {
       PathBuf::from,
     )
     .join("compatibility-consumer");
-  #[cfg(feature = "tokio")]
-  let runtime = "tokio";
-  #[cfg(feature = "async-std")]
-  let runtime = "async-std";
   let cases = [
     ("invalid_response_fields", "private"),
     ("valid", ""),
@@ -42,9 +38,9 @@ fn consumer_api_matches_expected_behavior() {
 
   for (name, diagnostic) in cases {
     let features = if name == "automatic_mime_disabled" {
-      runtime.to_owned()
+      ""
     } else {
-      format!("{runtime},auto-deduce-mime")
+      "auto-deduce-mime"
     };
     let output = Command::new(env!("CARGO"))
       .arg(if diagnostic.is_empty() {
@@ -56,7 +52,7 @@ fn consumer_api_matches_expected_behavior() {
       .arg(&manifest)
       .arg("--target-dir")
       .arg(&target)
-      .args(["--features", &features, "--bin", name])
+      .args(["--features", features, "--bin", name])
       .output()
       .unwrap();
     let errors = String::from_utf8_lossy(&output.stderr);

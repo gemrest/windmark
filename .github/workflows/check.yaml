@@ -31,11 +31,9 @@ jobs:
       matrix:
         include:
           - name: Default
-            flags: --features windmark/tokio
-          - name: Tokio
-            flags: --no-default-features --features windmark/tokio,windmark/auto-deduce-mime
-          - name: Async-Std
-            flags: --no-default-features --features windmark/async-std,windmark/auto-deduce-mime
+            flags: ""
+          - name: All Features
+            flags: --all-features
     name: Check ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
