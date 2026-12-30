@@ -114,7 +114,7 @@ fn module_scheduling_options_are_shared_across_router_clones() {
 
 #[tokio::test]
 async fn exclusive_phases_wait_for_existing_concurrent_phases() {
-  use futures_util::FutureExt;
+  use futures_util::{stream::FuturesUnordered, FutureExt, StreamExt};
 
   let registry = ModuleRegistry::default();
   let context = hook_context();
@@ -123,18 +123,21 @@ async fn exclusive_phases_wait_for_existing_concurrent_phases() {
   registry.register_async(SchedulingProbe);
 
   for group in [&registry.asynchronous, &registry.synchronous] {
-    let shared = group.permits.read().await;
-
     for phase in [HookPhase::PreRoute, HookPhase::PostRoute] {
+      let shared = group.permits.read().await;
+      let mut waiting = FuturesUnordered::new();
+
       registry.set_concurrent(true);
       assert!(registry.run(&context, phase).now_or_never().is_some());
       registry.set_concurrent(false);
-      assert!(registry.run(&context, phase).now_or_never().is_none());
+      waiting.push(registry.run(&context, phase));
+      assert!(waiting.next().now_or_never().is_none());
+      drop(shared);
+
+      let resumed = tokio::time::timeout(HOOK_TIMEOUT, waiting.next()).await;
+
+      assert_eq!(resumed.unwrap(), Some(()));
     }
-
-    drop(shared);
-
-    registry.run(&context, HookPhase::PreRoute).await;
   }
 }
 
@@ -173,13 +176,24 @@ async fn a_panic_while_creating_a_hook_disables_only_that_module() {
     }
   }
 
+  struct Healthy(mpsc::Sender<()>);
+
+  #[async_trait::async_trait]
+  impl AsyncModule for Healthy {
+    async fn on_pre_route(&self, _: &HookContext) { self.0.send(()).unwrap(); }
+  }
+
   let registry = ModuleRegistry::default();
   let context = hook_context();
+  let (signal, calls) = mpsc::channel();
 
   registry.register_async(Eager);
+  registry.register_async(Healthy(signal));
 
   let first = registry.run(&context, HookPhase::PreRoute);
 
   assert!(AssertUnwindSafe(first).catch_unwind().await.is_err());
+  assert!(calls.try_recv().is_err());
   registry.run(&context, HookPhase::PreRoute).await;
+  calls.try_recv().unwrap();
 }

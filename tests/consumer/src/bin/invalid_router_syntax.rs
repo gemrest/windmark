@@ -7,4 +7,9 @@ macro_rules! invalid_declaration {
 
 invalid_declaration!();
 
+#[rossweisse::router(value)]
+struct MissingInitializer {
+  value: usize,
+}
+
 fn main() {}

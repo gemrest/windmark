@@ -1,5 +1,6 @@
 use super::{request::parse_uri, Router};
 use crate::{
+  context::RouteContext,
   response::Response,
   router_option::RouterOption::{
     self,
@@ -447,8 +448,8 @@ fn percent_equivalent_routes_preserve_original_captures_and_reserved_escapes() {
     .is_err());
 }
 
-#[test]
-fn equivalent_route_collisions_leave_registered_handlers_available() {
+#[tokio::test]
+async fn equivalent_route_collisions_leave_registered_handlers_available() {
   let mut router = Router::new();
 
   router.mount("/%7euser", |_| Response::success("original"));
@@ -458,7 +459,18 @@ fn equivalent_route_collisions_leave_registered_handlers_available() {
   }));
 
   assert!(collision.is_err());
-  assert!(router.request_handler.routes.resolve("/%7Euser").is_ok());
+
+  let url = parse_uri("gemini://localhost/%7Euser").unwrap();
+  let matched = router.request_handler.routes.resolve(url.path()).unwrap();
+  let context = RouteContext {
+    peer_address: None,
+    url,
+    parameters: matched.parameters,
+    certificate: None,
+  };
+  let response = matched.handler.call(context).await;
+
+  assert_eq!(response.content(), Some("original"));
   router.mount("/encoded%2Fslash", |_| Response::success("encoded"));
   assert!(router
     .request_handler
