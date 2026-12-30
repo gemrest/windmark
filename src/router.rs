@@ -160,8 +160,8 @@ impl Router {
   ///
   /// This method panics if the route is invalid or conflicts with a mounted
   /// route after URI normalisation, including conflicts under case-insensitive
-  /// matching when enabled. It also panics if a segment starts with `:` or
-  /// `*`, the parameter syntax Windmark used before 0.10.
+  /// matching when enabled. It also panics if a segment uses the pre-0.10
+  /// syntax `:name` or `*name`. A lone `:` or `*` is literal.
   pub fn mount<R>(
     &mut self,
     route: impl Into<String> + AsRef<str>,
@@ -216,7 +216,8 @@ impl Router {
     self
   }
 
-  /// Add a header for the `Router` which should be displayed on every route.
+  /// Render a header for each matched route. Only successful string responses
+  /// include the header in the body.
   ///
   /// # Examples
   ///
@@ -233,7 +234,8 @@ impl Router {
     self
   }
 
-  /// Add a footer for the `Router` which should be displayed on every route.
+  /// Render a footer for each matched route. Only successful string responses
+  /// include the footer in the body.
   ///
   /// # Examples
   ///
@@ -416,7 +418,7 @@ impl Router {
   ///   |context: &windmark::context::HookContext,
   ///    _content: &mut windmark::response::Response| {
   ///     info!(
-  ///       "closed connection from {}",
+  ///       "prepared response for {}",
   ///       context.peer_address.unwrap().ip(),
   ///     )
   ///   },
@@ -443,32 +445,20 @@ impl Router {
   /// ```rust
   /// use windmark::response::Response;
   ///
-  /// windmark::router::Router::new().attach_stateless(|r| {
-  ///   r.mount(
-  ///     "/module",
-  ///     Box::new(|_| Response::success("This is a module!")),
-  ///   );
-  ///   r.set_error_handler(Box::new(|_| {
-  ///     Response::not_found(
-  ///       "This error handler has been implemented by a module!",
-  ///     )
-  ///   }));
+  /// windmark::router::Router::new().attach_stateless(|router| {
+  ///   router.mount("/module", |_| Response::success("This is a module!"));
+  ///   router.set_error_handler(|_| Response::not_found("Page not found"));
   /// });
   /// ```
   ///
   /// ## External Module
   ///
   /// ```rust
-  /// use windmark::response::Response;
-  ///
   /// mod windmark_example {
   ///   pub fn module(router: &mut windmark::router::Router) {
-  ///     router.mount(
-  ///       "/module",
-  ///       Box::new(|_| {
-  ///         windmark::response::Response::success("This is a module!")
-  ///       }),
-  ///     );
+  ///     router.mount("/module", |_| {
+  ///       windmark::response::Response::success("This is a module!")
+  ///     });
   ///   }
   /// }
   ///
@@ -484,10 +474,7 @@ impl Router {
   /// Attach a stateful module and await its initialisation before registering
   /// its request hooks.
   ///
-  /// Like a stateless module, a stateful module extends a `Router` and gets
-  /// full access to it during attachment. Third parties can provide modules
-  /// with hooks that run during a request's lifecycle. Stateful modules retain
-  /// state between hook calls.
+  /// See [`Router::attach`] for the synchronous equivalent.
   ///
   /// # Examples
   ///

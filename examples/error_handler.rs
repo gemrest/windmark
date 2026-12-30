@@ -1,14 +1,11 @@
 //! `cargo run --example error_handler`
 
-use std::sync::{
-  atomic::{AtomicUsize, Ordering},
-  Arc,
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use windmark::response::Response;
 
 #[windmark::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let error_count = Arc::new(AtomicUsize::new(0));
+  let error_count = AtomicUsize::new(0);
 
   windmark::router::Router::new()
     .set_private_key_file("windmark_private.pem")
