@@ -1,8 +1,7 @@
+use futures_util::FutureExt;
 use std::{
-  future::Future,
   pin::pin,
   sync::{Arc, Mutex},
-  task::Poll,
 };
 use windmark::{module::AsyncModule, router::Router};
 
@@ -26,12 +25,7 @@ async fn attachment_awaits_initialization_and_returns_the_router() {
   let mut attachment = pin!(router.attach_async(Initializer(events.clone())));
 
   assert!(events.lock().unwrap().is_empty());
-  std::future::poll_fn(|context| {
-    assert!(attachment.as_mut().poll(context).is_pending());
-
-    Poll::Ready(())
-  })
-  .await;
+  assert!(attachment.as_mut().now_or_never().is_none());
   assert_eq!(*events.lock().unwrap(), ["started"]);
 
   let attached = attachment.await;

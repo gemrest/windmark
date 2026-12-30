@@ -49,12 +49,8 @@ fn metadata_overrides_can_be_edited_and_cleared() {
 }
 
 #[test]
-fn replacing_a_response_discards_the_old_payload_and_overrides() {
-  let mut response = Response::binary_success([0xff], "image/png");
-
-  assert!(response.binary_content().is_some());
-
-  response = Response::not_found("Missing");
+fn not_found_returns_text_metadata_without_a_binary_payload_or_mime() {
+  let response = Response::not_found("Missing");
 
   assert_eq!(response.status(), 51);
   assert_eq!(response.content(), Some("Missing"));

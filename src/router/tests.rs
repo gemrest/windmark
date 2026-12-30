@@ -194,50 +194,25 @@ fn case_insensitive_routes_restore_repeated_values_from_their_own_positions() {
 #[test]
 fn case_insensitive_matching_can_be_disabled_reenabled_and_cloned() {
   let mut router = Router::new();
+  let resolves = |router: &Router, path: &str| {
+    router.request_handler.routes.resolve(path).is_ok()
+  };
 
   router.mount("/Mixed/{Name}", |_| Response::success("mixed"));
-  assert!(router
-    .request_handler
-    .routes
-    .resolve("/mixed/Alice")
-    .is_err());
+  assert!(!resolves(&router, "/mixed/Alice"));
   router.add_options(&[AllowCaseInsensitiveLookup]);
-  assert!(router
-    .request_handler
-    .routes
-    .resolve("/mixed/Alice")
-    .is_ok());
+  assert!(resolves(&router, "/mixed/Alice"));
 
   let cloned = router.clone();
 
   router.toggle_options(&[AllowCaseInsensitiveLookup]);
-  assert!(router
-    .request_handler
-    .routes
-    .resolve("/mixed/Alice")
-    .is_err());
-  assert!(cloned
-    .request_handler
-    .routes
-    .resolve("/mixed/Alice")
-    .is_ok());
+  assert!(!resolves(&router, "/mixed/Alice"));
+  assert!(resolves(&cloned, "/mixed/Alice"));
   router.toggle_options(&[AllowCaseInsensitiveLookup]);
-  assert!(router
-    .request_handler
-    .routes
-    .resolve("/mixed/Alice")
-    .is_ok());
+  assert!(resolves(&router, "/mixed/Alice"));
   router.remove_options(&[AllowCaseInsensitiveLookup]);
-  assert!(router
-    .request_handler
-    .routes
-    .resolve("/mixed/Alice")
-    .is_err());
-  assert!(router
-    .request_handler
-    .routes
-    .resolve("/Mixed/Alice")
-    .is_ok());
+  assert!(!resolves(&router, "/mixed/Alice"));
+  assert!(resolves(&router, "/Mixed/Alice"));
 }
 
 #[test]
@@ -499,16 +474,7 @@ fn equivalent_route_collisions_leave_registered_handlers_available() {
 
 #[test]
 fn bound_servers_can_be_spawned_onto_a_runtime() {
-  fn spawnable<F>(_: F)
-  where
-    F: std::future::Future + Send + 'static,
-    F::Output: Send + 'static,
-  {
-  }
-
-  if let Some(server) = None::<super::Server> {
-    spawnable(server.run());
-  }
+  let _ = |server: super::Server| tokio::spawn(server.run());
 }
 
 #[test]

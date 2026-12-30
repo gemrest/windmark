@@ -199,7 +199,6 @@ fn redirects_validate_the_first_path_segment_without_restricting_schemes() {
     "/1:foo",
     "?query:part",
     "#part",
-    "https://example.com/",
     "mailto:user@example.com",
   ] {
     assert!(

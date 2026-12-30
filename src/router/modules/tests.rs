@@ -140,22 +140,15 @@ async fn exclusive_phases_wait_for_existing_concurrent_phases() {
 
 #[tokio::test]
 async fn attached_modules_record_their_type_names() {
-  struct Named;
-
-  impl Module for Named {}
-
-  #[async_trait::async_trait]
-  impl AsyncModule for Named {}
-
   let mut router = Router::new();
 
-  router.attach(Named);
-  router.attach_async(Named).await;
+  router.attach(SchedulingProbe);
+  router.attach_async(SchedulingProbe).await;
 
   let modules = &router.request_handler.modules;
 
   for group in [&modules.synchronous, &modules.asynchronous] {
-    assert!(group.entries()[0].name.ends_with("::Named"));
+    assert!(group.entries()[0].name.ends_with("::SchedulingProbe"));
   }
 }
 

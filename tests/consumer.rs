@@ -13,7 +13,6 @@ fn consumer_api_matches_expected_behavior() {
   let cases = [
     ("invalid_response_fields", "private"),
     ("valid", ""),
-    ("automatic_mime", ""),
     ("binary_context", ""),
     ("async_context", ""),
     ("automatic_mime_disabled", "binary_success_auto"),

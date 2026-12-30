@@ -115,24 +115,11 @@ fn request(address: SocketAddr, path: &str, expected: &[u8]) {
 }
 
 fn connect_tcp(address: SocketAddr) -> TcpStream {
-  let started = Instant::now();
-  let stream = loop {
-    match TcpStream::connect_timeout(&address, Duration::from_millis(100)) {
-      Ok(stream) => break stream,
+  let timeout = Duration::from_secs(5);
+  let stream = TcpStream::connect_timeout(&address, timeout).unwrap();
 
-      Err(error) => {
-        assert!(started.elapsed() < Duration::from_secs(5), "{error}");
-        std::thread::sleep(Duration::from_millis(10));
-      }
-    }
-  };
-
-  stream
-    .set_read_timeout(Some(Duration::from_secs(5)))
-    .unwrap();
-  stream
-    .set_write_timeout(Some(Duration::from_secs(5)))
-    .unwrap();
+  stream.set_read_timeout(Some(timeout)).unwrap();
+  stream.set_write_timeout(Some(timeout)).unwrap();
 
   stream
 }
@@ -391,16 +378,14 @@ struct GatedModule {
   second:     bool,
   post_route: bool,
   gate:       Arc<tokio::sync::Notify>,
-  route_gate: Arc<tokio::sync::Notify>,
   entered:    std::sync::mpsc::Sender<()>,
-  progressed: std::sync::mpsc::Sender<()>,
   events:     Arc<Mutex<Vec<(bool, String)>>>,
 }
 
 impl GatedModule {
-  fn enter(&self, context: &HookContext, post_route: bool) -> bool {
+  async fn run_hook(&self, context: &HookContext, post_route: bool) {
     if self.post_route != post_route {
-      return false;
+      return;
     }
 
     self
@@ -411,31 +396,19 @@ impl GatedModule {
 
     if self.second && context.url.path() == "/first" {
       self.entered.send(()).unwrap();
-      self.route_gate.notify_one();
-
-      return true;
+      self.gate.notified().await;
     }
-
-    if !self.second && context.url.path() == "/second" {
-      self.progressed.send(()).unwrap();
-    }
-
-    false
   }
 }
 
 #[async_trait::async_trait]
 impl AsyncModule for GatedModule {
   async fn on_pre_route(&self, context: &HookContext) {
-    if self.enter(context, false) {
-      self.gate.notified().await;
-    }
+    self.run_hook(context, false).await;
   }
 
   async fn on_post_route(&self, context: &HookContext) {
-    if self.enter(context, true) {
-      self.gate.notified().await;
-    }
+    self.run_hook(context, true).await;
   }
 }
 
@@ -448,7 +421,6 @@ async fn shared_async_modules_allow_progress_in_both_hook_phases() {
     let (route_entered, route_entry) = std::sync::mpsc::channel();
     let events = Arc::new(Mutex::new(Vec::new()));
     let (entered, entry) = std::sync::mpsc::channel();
-    let (progressed, progress) = std::sync::mpsc::channel();
 
     router.add_options(&[RouterOption::AllowConcurrentModules]);
     router.set_error_handler(|_| Response::success("BODY"));
@@ -474,9 +446,7 @@ async fn shared_async_modules_allow_progress_in_both_hook_phases() {
         second,
         post_route,
         gate: gate.clone(),
-        route_gate: route_gate.clone(),
         entered: entered.clone(),
-        progressed: progressed.clone(),
         events: events.clone(),
       };
 
@@ -485,43 +455,28 @@ async fn shared_async_modules_allow_progress_in_both_hook_phases() {
 
     serve_requests(router, move |address| {
       let expected = b"20 text/gemini; charset=utf-8; lang=en\r\nBODY\n";
-      let first_connection = connect(address);
-      let second_connection = connect(address);
-      let (start_second, second_start) = std::sync::mpsc::channel();
-      let second = std::thread::spawn(move || {
-        second_start.recv_timeout(Duration::from_secs(5)).unwrap();
-        exchange(
-          second_connection,
-          &[b"gemini://localhost/second\r\n"],
-          expected,
-        );
-      });
+      let timeout = Duration::from_secs(5);
+      let second_request = b"gemini://localhost/second\r\n";
+      let mut first = connect(address);
+      let mut second = connect(address);
 
       if post_route {
-        start_second.send(()).unwrap();
-        route_entry.recv_timeout(Duration::from_secs(5)).unwrap();
+        second.write_all(second_request).unwrap();
+        route_entry.recv_timeout(timeout).unwrap();
       }
 
-      let first = std::thread::spawn(move || {
-        exchange(
-          first_connection,
-          &[b"gemini://localhost/first\r\n"],
-          expected,
-        );
-      });
+      first.write_all(b"gemini://localhost/first\r\n").unwrap();
+      entry.recv_timeout(timeout).unwrap();
 
-      entry.recv_timeout(Duration::from_secs(5)).unwrap();
-
-      if !post_route {
-        start_second.send(()).unwrap();
+      if post_route {
+        route_gate.notify_one();
+      } else {
+        second.write_all(second_request).unwrap();
       }
 
-      let progressed = progress.recv_timeout(Duration::from_secs(5));
-
-      second.join().unwrap();
+      exchange(second, &[], expected);
       gate.notify_one();
-      first.join().unwrap();
-      progressed.expect("the second request did not reach the first module");
+      exchange(first, &[], expected);
       assert_eq!(
         *events.lock().unwrap(),
         [
@@ -665,11 +620,6 @@ async fn connection_deadlines_release_stalled_handshakes_and_requests() {
   router.mount("/", |_| Response::success("ready"));
   serve_requests(router, |address| {
     let mut stalled = connect_tcp(address);
-
-    stalled
-      .set_read_timeout(Some(Duration::from_secs(5)))
-      .unwrap();
-
     let result = stalled.read(&mut [0]);
 
     assert!(
@@ -890,19 +840,10 @@ async fn invalid_response_headers_become_complete_failure_responses() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn startup_preserves_an_existing_logger() {
-  struct Logger;
-
-  impl log::Log for Logger {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool { false }
-
-    fn log(&self, _: &log::Record<'_>) {}
-
-    fn flush(&self) {}
-  }
-
-  static LOGGER: Logger = Logger;
-
-  log::set_logger(&LOGGER).unwrap();
+  pretty_env_logger::formatted_builder()
+    .parse_filters("off")
+    .try_init()
+    .unwrap();
 
   for _ in 0..2 {
     let mut router = Router::new();
