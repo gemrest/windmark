@@ -1,5 +1,6 @@
 use super::{request::parse_uri, Router};
 use crate::{
+  context::RouteContext,
   response::Response,
   router_option::RouterOption::{
     self,
@@ -162,6 +163,7 @@ fn literal_colons_and_escaped_braces_mount_as_static_text() {
   router.mount("/Literal/{{Braces}}/{Name}.GMI", |_| {
     Response::success("braces")
   });
+  router.mount("/{{{Name}}}.GMI", |_| Response::success("wrapped"));
   router.add_options(&[AllowCaseInsensitiveLookup]);
 
   let matched = router
@@ -172,6 +174,26 @@ fn literal_colons_and_escaped_braces_mount_as_static_text() {
 
   assert!(router.request_handler.routes.resolve("/TIME/12:30").is_ok());
   assert_eq!(matched.parameters.get("Name"), Some("ÄLICE"));
+
+  let wrapped = router
+    .request_handler
+    .routes
+    .resolve("/%7BValue%7D.gmi")
+    .unwrap();
+
+  assert_eq!(wrapped.parameters.get("Name"), Some("Value"));
+}
+
+#[test]
+fn case_folding_preserves_parameter_names_with_escaped_closing_braces() {
+  let mut router = Router::new();
+
+  router.mount("/{Foo}}Bar}.GMI", |_| Response::success("file"));
+  router.add_options(&[AllowCaseInsensitiveLookup]);
+
+  let matched = router.request_handler.routes.resolve("/Value.gmi").unwrap();
+
+  assert_eq!(matched.parameters.get("Foo}Bar"), Some("Value"));
 }
 
 #[test]
@@ -194,50 +216,25 @@ fn case_insensitive_routes_restore_repeated_values_from_their_own_positions() {
 #[test]
 fn case_insensitive_matching_can_be_disabled_reenabled_and_cloned() {
   let mut router = Router::new();
+  let resolves = |router: &Router, path: &str| {
+    router.request_handler.routes.resolve(path).is_ok()
+  };
 
   router.mount("/Mixed/{Name}", |_| Response::success("mixed"));
-  assert!(router
-    .request_handler
-    .routes
-    .resolve("/mixed/Alice")
-    .is_err());
+  assert!(!resolves(&router, "/mixed/Alice"));
   router.add_options(&[AllowCaseInsensitiveLookup]);
-  assert!(router
-    .request_handler
-    .routes
-    .resolve("/mixed/Alice")
-    .is_ok());
+  assert!(resolves(&router, "/mixed/Alice"));
 
   let cloned = router.clone();
 
   router.toggle_options(&[AllowCaseInsensitiveLookup]);
-  assert!(router
-    .request_handler
-    .routes
-    .resolve("/mixed/Alice")
-    .is_err());
-  assert!(cloned
-    .request_handler
-    .routes
-    .resolve("/mixed/Alice")
-    .is_ok());
+  assert!(!resolves(&router, "/mixed/Alice"));
+  assert!(resolves(&cloned, "/mixed/Alice"));
   router.toggle_options(&[AllowCaseInsensitiveLookup]);
-  assert!(router
-    .request_handler
-    .routes
-    .resolve("/mixed/Alice")
-    .is_ok());
+  assert!(resolves(&router, "/mixed/Alice"));
   router.remove_options(&[AllowCaseInsensitiveLookup]);
-  assert!(router
-    .request_handler
-    .routes
-    .resolve("/mixed/Alice")
-    .is_err());
-  assert!(router
-    .request_handler
-    .routes
-    .resolve("/Mixed/Alice")
-    .is_ok());
+  assert!(!resolves(&router, "/mixed/Alice"));
+  assert!(resolves(&router, "/Mixed/Alice"));
 }
 
 #[test]
@@ -472,8 +469,8 @@ fn percent_equivalent_routes_preserve_original_captures_and_reserved_escapes() {
     .is_err());
 }
 
-#[test]
-fn equivalent_route_collisions_leave_registered_handlers_available() {
+#[tokio::test]
+async fn equivalent_route_collisions_leave_registered_handlers_available() {
   let mut router = Router::new();
 
   router.mount("/%7euser", |_| Response::success("original"));
@@ -483,7 +480,18 @@ fn equivalent_route_collisions_leave_registered_handlers_available() {
   }));
 
   assert!(collision.is_err());
-  assert!(router.request_handler.routes.resolve("/%7Euser").is_ok());
+
+  let url = parse_uri("gemini://localhost/%7Euser").unwrap();
+  let matched = router.request_handler.routes.resolve(url.path()).unwrap();
+  let context = RouteContext {
+    peer_address: None,
+    url,
+    parameters: matched.parameters,
+    certificate: None,
+  };
+  let response = matched.handler.call(context).await;
+
+  assert_eq!(response.content(), Some("original"));
   router.mount("/encoded%2Fslash", |_| Response::success("encoded"));
   assert!(router
     .request_handler
@@ -499,16 +507,7 @@ fn equivalent_route_collisions_leave_registered_handlers_available() {
 
 #[test]
 fn bound_servers_can_be_spawned_onto_a_runtime() {
-  fn spawnable<F>(_: F)
-  where
-    F: std::future::Future + Send + 'static,
-    F::Output: Send + 'static,
-  {
-  }
-
-  if let Some(server) = None::<super::Server> {
-    spawnable(server.run());
-  }
+  let _ = |server: super::Server| tokio::spawn(server.run());
 }
 
 #[test]

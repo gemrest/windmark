@@ -92,6 +92,10 @@ impl Server {
 
     drop(self.listener);
 
+    if limits.drain_timeout.is_zero() || connections.is_empty() {
+      return;
+    }
+
     let drain = async {
       while let Some(result) = connections.join_next().await {
         report_connection(result);

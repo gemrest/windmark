@@ -7,4 +7,7 @@ macro_rules! invalid_declaration {
 
 invalid_declaration!();
 
+#[rossweisse::route(42)]
+fn invalid_argument() {}
+
 fn main() {}

@@ -117,9 +117,23 @@ fn response_metadata(
     return Err("invalid response media type or parameters");
   }
 
-  let media_type = media_type
+  // mime 0.3.17 assumes an unquoted UTF-8 charset after "; " when another
+  // parameter follows. Omit that space without touching quoted values.
+  let normalized = media_type
+    .split_once(';')
+    .filter(|(_, parameters)| parameters.contains('"'))
+    .map(|(essence, parameters)| {
+      format!("{essence};{}", parameters.trim_start())
+    });
+  let media_type = normalized
+    .as_deref()
+    .unwrap_or(media_type)
     .parse::<mime::Mime>()
     .map_err(|_| "invalid response media type or parameters")?;
+
+  if media_type.subtype().as_str().is_empty() {
+    return Err("response media type requires a subtype");
+  }
 
   if media_type.type_() == mime::STAR || media_type.subtype() == mime::STAR {
     return Err("response media type must not contain a wildcard");

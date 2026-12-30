@@ -274,8 +274,7 @@ fn fold_pattern(path: &str) -> String {
 }
 
 /// Apply `transform` to the static text of a route pattern, copying `{name}`
-/// and `{*name}` parameters through unchanged. Escaped braces (`{{` and `}}`)
-/// are static text.
+/// and `{*name}` parameters through unchanged, including escaped braces.
 fn map_static_text(
   pattern: &str,
   transform: impl Fn(&str) -> Cow<'_, str>,
@@ -283,9 +282,8 @@ fn map_static_text(
   let mut mapped = String::with_capacity(pattern.len());
   let mut remainder = pattern;
 
-  while let Some(start) = find_parameter(remainder) {
-    let end = remainder[start..]
-      .find('}')
+  while let Some(start) = find_unescaped_brace(remainder, b'{') {
+    let end = find_unescaped_brace(&remainder[start..], b'}')
       .map_or(remainder.len(), |length| start + length + 1);
 
     mapped.push_str(&transform(&remainder[..start]));
@@ -299,17 +297,19 @@ fn map_static_text(
   mapped
 }
 
-fn find_parameter(pattern: &str) -> Option<usize> {
+fn find_unescaped_brace(pattern: &str, brace: u8) -> Option<usize> {
   let bytes = pattern.as_bytes();
   let mut position = 0;
 
   while position < bytes.len() {
-    if bytes[position] == b'{' {
-      if bytes.get(position + 1) != Some(&b'{') {
-        return Some(position);
-      }
+    let start = position;
 
+    while bytes.get(position) == Some(&brace) {
       position += 1;
+    }
+
+    if !(position - start).is_multiple_of(2) {
+      return Some(if brace == b'{' { position - 1 } else { start });
     }
 
     position += 1;

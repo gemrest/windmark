@@ -16,14 +16,10 @@ impl Router {
 
 #[windmark::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-  {
-    let mut router = Router::new();
+  let mut router = Router::new();
 
-    router.router().set_private_key_file("windmark_private.pem");
-    router.router().set_certificate_file("windmark_public.pem");
+  router.router().set_private_key_file("windmark_private.pem");
+  router.router().set_certificate_file("windmark_public.pem");
 
-    router
-  }
-  .run()
-  .await
+  router.run().await
 }

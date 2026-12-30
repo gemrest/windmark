@@ -1,6 +1,6 @@
 [package]
 name = "rossweisse"
-version = "0.0.6"
+version = "0.0.7"
 authors = ["Fuwn <contact@fuwn.me>"]
 edition = "2021"
 rust-version = "1.88"
@@ -20,4 +20,4 @@ quote = "1.0.47" # Quasi-quoting
 syn = { version = "3.0.9", features = ["full"] } # Source Code Parsing
 
 [dev-dependencies]
-windmark = { path = ".." }
+windmark = { version = "0.12.0", path = ".." }

@@ -115,34 +115,27 @@ fn request(address: SocketAddr, path: &str, expected: &[u8]) {
 }
 
 fn connect_tcp(address: SocketAddr) -> TcpStream {
-  let started = Instant::now();
-  let stream = loop {
-    match TcpStream::connect_timeout(&address, Duration::from_millis(100)) {
-      Ok(stream) => break stream,
+  let timeout = Duration::from_secs(5);
+  let stream = TcpStream::connect_timeout(&address, timeout).unwrap();
 
-      Err(error) => {
-        assert!(started.elapsed() < Duration::from_secs(5), "{error}");
-        std::thread::sleep(Duration::from_millis(10));
-      }
-    }
-  };
-
-  stream
-    .set_read_timeout(Some(Duration::from_secs(5)))
-    .unwrap();
-  stream
-    .set_write_timeout(Some(Duration::from_secs(5)))
-    .unwrap();
+  stream.set_read_timeout(Some(timeout)).unwrap();
+  stream.set_write_timeout(Some(timeout)).unwrap();
 
   stream
 }
 
 fn connect(address: SocketAddr) -> openssl::ssl::SslStream<TcpStream> {
-  let stream = connect_tcp(address);
+  connector()
+    .connect("localhost", connect_tcp(address))
+    .unwrap()
+}
+
+fn connector() -> SslConnector {
   let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
 
   connector.set_verify(SslVerifyMode::NONE);
-  connector.build().connect("localhost", stream).unwrap()
+
+  connector.build()
 }
 
 fn request_chunks(address: SocketAddr, chunks: &[&[u8]], expected: &[u8]) {
@@ -168,34 +161,29 @@ fn exchange(
     .contains(openssl::ssl::ShutdownState::RECEIVED));
 }
 
-async fn serve_requests(
-  router: Router,
-  client: impl FnOnce(SocketAddr) + Send + 'static,
-) {
-  serve_requests_until(router, client, std::future::pending()).await;
-}
-
-async fn serve_requests_until(
-  mut router: Router,
-  client: impl FnOnce(SocketAddr) + Send + 'static,
-  shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-) {
+async fn bind(router: &mut Router) -> Server {
   router.set_listener_address("127.0.0.1");
   router.set_port(0);
   router.set_ssl_acceptor(acceptor());
 
-  let bound = router.bind().await.unwrap();
+  router.bind().await.unwrap()
+}
 
-  serve_bound_requests(bound, client, shutdown).await;
+async fn serve_requests(
+  mut router: Router,
+  client: impl FnOnce(SocketAddr) + Send + 'static,
+) {
+  let bound = bind(&mut router).await;
+
+  serve_bound_requests(bound, client).await;
 }
 
 async fn serve_bound_requests(
   bound: Server,
   client: impl FnOnce(SocketAddr) + Send + 'static,
-  shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) {
   let address = bound.local_addr().unwrap();
-  let server = tokio::spawn(bound.run_until(shutdown));
+  let server = tokio::spawn(bound.run_until(std::future::pending()));
   let result = tokio::task::spawn_blocking(move || client(address)).await;
 
   server.abort();
@@ -238,7 +226,7 @@ async fn callbacks_partials_and_case_folding_keep_their_existing_order() {
 
   let recorded = events.clone();
 
-  router.mount("/Users/{Name}", move |context: RouteContext| {
+  router.mount("/users/{Name}", move |context: RouteContext| {
     recorded.lock().unwrap().push("route");
     Response::success(context.parameters.get("Name").unwrap())
   });
@@ -391,16 +379,14 @@ struct GatedModule {
   second:     bool,
   post_route: bool,
   gate:       Arc<tokio::sync::Notify>,
-  route_gate: Arc<tokio::sync::Notify>,
   entered:    std::sync::mpsc::Sender<()>,
-  progressed: std::sync::mpsc::Sender<()>,
   events:     Arc<Mutex<Vec<(bool, String)>>>,
 }
 
 impl GatedModule {
-  fn enter(&self, context: &HookContext, post_route: bool) -> bool {
+  async fn run_hook(&self, context: &HookContext, post_route: bool) {
     if self.post_route != post_route {
-      return false;
+      return;
     }
 
     self
@@ -411,31 +397,19 @@ impl GatedModule {
 
     if self.second && context.url.path() == "/first" {
       self.entered.send(()).unwrap();
-      self.route_gate.notify_one();
-
-      return true;
+      self.gate.notified().await;
     }
-
-    if !self.second && context.url.path() == "/second" {
-      self.progressed.send(()).unwrap();
-    }
-
-    false
   }
 }
 
 #[async_trait::async_trait]
 impl AsyncModule for GatedModule {
   async fn on_pre_route(&self, context: &HookContext) {
-    if self.enter(context, false) {
-      self.gate.notified().await;
-    }
+    self.run_hook(context, false).await;
   }
 
   async fn on_post_route(&self, context: &HookContext) {
-    if self.enter(context, true) {
-      self.gate.notified().await;
-    }
+    self.run_hook(context, true).await;
   }
 }
 
@@ -448,7 +422,6 @@ async fn shared_async_modules_allow_progress_in_both_hook_phases() {
     let (route_entered, route_entry) = std::sync::mpsc::channel();
     let events = Arc::new(Mutex::new(Vec::new()));
     let (entered, entry) = std::sync::mpsc::channel();
-    let (progressed, progress) = std::sync::mpsc::channel();
 
     router.add_options(&[RouterOption::AllowConcurrentModules]);
     router.set_error_handler(|_| Response::success("BODY"));
@@ -474,9 +447,7 @@ async fn shared_async_modules_allow_progress_in_both_hook_phases() {
         second,
         post_route,
         gate: gate.clone(),
-        route_gate: route_gate.clone(),
         entered: entered.clone(),
-        progressed: progressed.clone(),
         events: events.clone(),
       };
 
@@ -485,43 +456,28 @@ async fn shared_async_modules_allow_progress_in_both_hook_phases() {
 
     serve_requests(router, move |address| {
       let expected = b"20 text/gemini; charset=utf-8; lang=en\r\nBODY\n";
-      let first_connection = connect(address);
-      let second_connection = connect(address);
-      let (start_second, second_start) = std::sync::mpsc::channel();
-      let second = std::thread::spawn(move || {
-        second_start.recv_timeout(Duration::from_secs(5)).unwrap();
-        exchange(
-          second_connection,
-          &[b"gemini://localhost/second\r\n"],
-          expected,
-        );
-      });
+      let timeout = Duration::from_secs(5);
+      let second_request = b"gemini://localhost/second\r\n";
+      let mut first = connect(address);
+      let mut second = connect(address);
 
       if post_route {
-        start_second.send(()).unwrap();
-        route_entry.recv_timeout(Duration::from_secs(5)).unwrap();
+        second.write_all(second_request).unwrap();
+        route_entry.recv_timeout(timeout).unwrap();
       }
 
-      let first = std::thread::spawn(move || {
-        exchange(
-          first_connection,
-          &[b"gemini://localhost/first\r\n"],
-          expected,
-        );
-      });
+      first.write_all(b"gemini://localhost/first\r\n").unwrap();
+      entry.recv_timeout(timeout).unwrap();
 
-      entry.recv_timeout(Duration::from_secs(5)).unwrap();
-
-      if !post_route {
-        start_second.send(()).unwrap();
+      if post_route {
+        route_gate.notify_one();
+      } else {
+        second.write_all(second_request).unwrap();
       }
 
-      let progressed = progress.recv_timeout(Duration::from_secs(5));
-
-      second.join().unwrap();
+      exchange(second, &[], expected);
       gate.notify_one();
-      first.join().unwrap();
-      progressed.expect("the second request did not reach the first module");
+      exchange(first, &[], expected);
       assert_eq!(
         *events.lock().unwrap(),
         [
@@ -538,10 +494,12 @@ async fn shared_async_modules_allow_progress_in_both_hook_phases() {
 
 struct PanickingModule {
   post_route: bool,
+  calls:      Events,
 }
 
 impl Module for PanickingModule {
   fn on_pre_route(&self, context: &HookContext) {
+    self.calls.lock().unwrap().push("pre");
     assert!(
       self.post_route || context.url.path() != "/panic",
       "pre-route panic"
@@ -549,6 +507,7 @@ impl Module for PanickingModule {
   }
 
   fn on_post_route(&self, context: &HookContext) {
+    self.calls.lock().unwrap().push("post");
     assert!(
       !self.post_route || context.url.path() != "/panic",
       "post-route panic"
@@ -556,51 +515,67 @@ impl Module for PanickingModule {
   }
 }
 
-struct PanickingAsyncModule(PanickingModule);
-
 #[async_trait::async_trait]
-impl AsyncModule for PanickingAsyncModule {
+impl AsyncModule for PanickingModule {
   async fn on_pre_route(&self, context: &HookContext) {
-    Module::on_pre_route(&self.0, context);
+    Module::on_pre_route(self, context);
   }
 
   async fn on_post_route(&self, context: &HookContext) {
-    Module::on_post_route(&self.0, context);
+    Module::on_post_route(self, context);
   }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn poisoned_modules_are_skipped_without_disabling_other_modules() {
+  use openssl::ssl::ErrorCode;
+
   for (asynchronous, post_route) in
     [(false, false), (false, true), (true, false), (true, true)]
   {
     let mut router = Router::new();
     let events = Arc::new(Mutex::new(Vec::new()));
+    let calls = Events::default();
     let panicking = PanickingModule {
       post_route,
+      calls: calls.clone(),
     };
 
     router.set_error_handler(|_| Response::success("BODY"));
 
     if asynchronous {
-      router.attach_async(PanickingAsyncModule(panicking)).await;
+      router.attach_async(panicking).await;
     } else {
       router.attach(panicking);
     }
 
     router.attach(Observer(events.clone()));
-    events.lock().unwrap().clear();
     serve_requests(router, move |address| {
       let expected = b"20 text/gemini; charset=utf-8; lang=en\r\nBODY\n";
+      let expected_calls: &[&str] = if post_route {
+        &["pre", "post"]
+      } else {
+        &["pre"]
+      };
+      let mut stream = connect(address);
 
-      assert!(std::panic::catch_unwind(|| {
-        request(address, "/panic", expected)
-      })
-      .is_err());
+      stream.write_all(b"gemini://localhost/panic\r\n").unwrap();
+
+      let error = stream.ssl_read(&mut [0]).unwrap_err();
+
+      assert!(
+        matches!(
+          error.code(),
+          ErrorCode::SSL | ErrorCode::SYSCALL | ErrorCode::ZERO_RETURN
+        ),
+        "{error}"
+      );
+      assert_eq!(*calls.lock().unwrap(), expected_calls);
       request(address, "/panic", expected);
       events.lock().unwrap().clear();
       request(address, "/healthy", expected);
       assert_eq!(*events.lock().unwrap(), ["module-pre", "module-post"]);
+      assert_eq!(*calls.lock().unwrap(), expected_calls);
     })
     .await;
   }
@@ -665,11 +640,6 @@ async fn connection_deadlines_release_stalled_handshakes_and_requests() {
   router.mount("/", |_| Response::success("ready"));
   serve_requests(router, |address| {
     let mut stalled = connect_tcp(address);
-
-    stalled
-      .set_read_timeout(Some(Duration::from_secs(5)))
-      .unwrap();
-
     let result = stalled.read(&mut [0]);
 
     assert!(
@@ -699,57 +669,108 @@ async fn connection_deadlines_release_stalled_handshakes_and_requests() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connection_admission_caps_active_handlers() {
-  use std::sync::atomic::{AtomicUsize, Ordering};
+  use openssl::ssl::{ErrorCode, HandshakeError};
+  use std::{io::ErrorKind, sync::mpsc};
 
-  let active = Arc::new(AtomicUsize::new(0));
-  let peak = Arc::new(AtomicUsize::new(0));
-  let observed = peak.clone();
+  for maximum in [None, std::num::NonZeroUsize::new(1)] {
+    let mut router = Router::new();
+    let mut limits = windmark::router::ConnectionLimits::default();
+    let (entered, entry) = mpsc::channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gate = release.clone();
+
+    limits.max_connections = maximum;
+
+    router.set_connection_limits(limits);
+    router.mount("/first", move |_| {
+      let gate = gate.clone();
+
+      entered.send(()).unwrap();
+
+      async move {
+        gate.notified().await;
+
+        Response::success("ready")
+      }
+    });
+    router.mount("/second", |_| Response::success("ready"));
+    serve_requests(router, move |address| {
+      let expected = b"20 text/gemini; charset=utf-8; lang=en\r\nready\n";
+      let timeout = Duration::from_secs(5);
+      let mut first = connect(address);
+
+      first.write_all(b"gemini://localhost/first\r\n").unwrap();
+      entry.recv_timeout(timeout).unwrap();
+
+      if maximum.is_some() {
+        let queued = connect_tcp(address);
+
+        queued.set_nonblocking(true).unwrap();
+
+        let Err(HandshakeError::WouldBlock(handshake)) =
+          connector().connect("localhost", queued)
+        else {
+          panic!("the second handshake did not wait for admission");
+        };
+        let socket = handshake.get_ref();
+
+        assert_eq!(handshake.error().code(), ErrorCode::WANT_READ);
+        socket.set_nonblocking(false).unwrap();
+        socket
+          .set_read_timeout(Some(Duration::from_millis(250)))
+          .unwrap();
+        assert!(matches!(
+          socket.peek(&mut [0]).unwrap_err().kind(),
+          ErrorKind::WouldBlock | ErrorKind::TimedOut
+        ));
+        socket.set_read_timeout(Some(timeout)).unwrap();
+        release.notify_one();
+        exchange(
+          handshake.handshake().unwrap(),
+          &[b"gemini://localhost/second\r\n"],
+          expected,
+        );
+      } else {
+        request(address, "/second", expected);
+        release.notify_one();
+      }
+
+      exchange(first, &[], expected);
+    })
+    .await;
+  }
+}
+
+#[test]
+fn shutdown_needs_no_timer_when_the_drain_is_empty_or_disabled() {
+  let runtime = tokio::runtime::Builder::new_current_thread()
+    .enable_io()
+    .build()
+    .unwrap();
   let mut router = Router::new();
   let mut limits = windmark::router::ConnectionLimits::default();
 
-  limits.max_connections = std::num::NonZeroUsize::new(1);
+  limits.drain_timeout = Duration::from_secs(1);
 
   router.set_connection_limits(limits);
-  router.mount("/", move |_| {
-    let active = active.clone();
-    let peak = peak.clone();
 
-    async move {
-      let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+  let empty = runtime.block_on(bind(&mut router));
 
-      peak.fetch_max(count, Ordering::SeqCst);
-      tokio::time::sleep(Duration::from_millis(40)).await;
-      active.fetch_sub(1, Ordering::SeqCst);
+  runtime.block_on(empty.run_until(std::future::ready(())));
 
-      Response::success("ready")
-    }
+  let server = runtime.block_on(bind(&mut Router::new()));
+  let address = server.local_addr().unwrap();
+  let (connected, shutdown) = tokio::sync::oneshot::channel();
+  let client = runtime.spawn_blocking(move || {
+    let connection = connect(address);
+
+    connected.send(()).unwrap();
+
+    connection
   });
-  serve_requests(router, move |address| {
-    let start = Arc::new(std::sync::Barrier::new(3));
-    let clients: Vec<_> = (0..2)
-      .map(|_| {
-        let start = start.clone();
 
-        std::thread::spawn(move || {
-          start.wait();
-          request(
-            address,
-            "/",
-            b"20 text/gemini; charset=utf-8; lang=en\r\nready\n",
-          );
-        })
-      })
-      .collect();
-
-    start.wait();
-
-    for client in clients {
-      client.join().unwrap();
-    }
-
-    assert_eq!(observed.load(Ordering::SeqCst), 1);
-  })
-  .await;
+  runtime.block_on(server.run_until(async { shutdown.await.unwrap() }));
+  drop(runtime.block_on(client).unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -791,32 +812,38 @@ async fn shutdown_drains_completed_handlers_and_cancels_unfinished_handlers() {
         Response::success("finished")
       }
     });
-    serve_requests_until(
-      router,
-      move |address| {
-        let mut stream = connect(address);
-        let started = Instant::now();
 
-        if finish {
-          exchange(
-            stream,
-            &[b"gemini://localhost/\r\n"],
-            b"20 text/gemini; charset=utf-8; lang=en\r\nfinished\n",
-          );
-        } else {
-          stream.write_all(b"gemini://localhost/\r\n").unwrap();
+    let bound = bind(&mut router).await;
+    let address = bound.local_addr().unwrap();
+    let server = tokio::spawn(bound.run_until(stopping.notified_owned()));
 
-          let result = stream.read(&mut [0]);
+    tokio::task::spawn_blocking(move || {
+      let mut stream = connect(address);
+      let started = Instant::now();
 
-          assert!(result.is_err() || matches!(result, Ok(0)));
-          assert!(started.elapsed() < Duration::from_secs(2));
-        }
+      if finish {
+        exchange(
+          stream,
+          &[b"gemini://localhost/\r\n"],
+          b"20 text/gemini; charset=utf-8; lang=en\r\nfinished\n",
+        );
+      } else {
+        stream.write_all(b"gemini://localhost/\r\n").unwrap();
 
-        assert!(observed.load(Ordering::SeqCst));
-      },
-      async move { stopping.notified().await },
-    )
-    .await;
+        let result = stream.read(&mut [0]);
+
+        assert!(result.is_err() || matches!(result, Ok(0)));
+        assert!(started.elapsed() < Duration::from_secs(2));
+      }
+
+      assert!(observed.load(Ordering::SeqCst));
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), server)
+      .await
+      .unwrap()
+      .unwrap();
   }
 }
 
@@ -826,9 +853,6 @@ async fn dropping_the_server_cancels_an_active_handler() {
   let entered = started.clone();
   let mut router = Router::new();
 
-  router.set_listener_address("127.0.0.1");
-  router.set_port(0);
-  router.set_ssl_acceptor(acceptor());
   router.mount("/", move |_| {
     let entered = entered.clone();
 
@@ -839,7 +863,7 @@ async fn dropping_the_server_cancels_an_active_handler() {
     }
   });
 
-  let server = router.bind().await.unwrap();
+  let server = bind(&mut router).await;
   let address = server.local_addr().unwrap();
   let task = tokio::spawn(server.run_until(std::future::pending()));
   let client = tokio::task::spawn_blocking(move || {
@@ -890,19 +914,10 @@ async fn invalid_response_headers_become_complete_failure_responses() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn startup_preserves_an_existing_logger() {
-  struct Logger;
-
-  impl log::Log for Logger {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool { false }
-
-    fn log(&self, _: &log::Record<'_>) {}
-
-    fn flush(&self) {}
-  }
-
-  static LOGGER: Logger = Logger;
-
-  log::set_logger(&LOGGER).unwrap();
+  pretty_env_logger::formatted_builder()
+    .parse_filters("off")
+    .try_init()
+    .unwrap();
 
   for _ in 0..2 {
     let mut router = Router::new();
@@ -960,12 +975,7 @@ async fn write_deadlines_release_connections_when_clients_stop_reading() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bound_servers_own_their_ports_and_report_binding_errors() {
   let mut router = Router::new();
-
-  router.set_listener_address("127.0.0.1");
-  router.set_port(0);
-  router.set_ssl_acceptor(acceptor());
-
-  let server = router.bind().await.unwrap();
+  let server = bind(&mut router).await;
   let address = server.local_addr().unwrap();
 
   assert_ne!(address.port(), 0);
@@ -988,12 +998,9 @@ async fn binding_captures_routes_but_preserves_shared_module_registration() {
   let mut router = Router::new();
   let events: Events = Arc::default();
 
-  router.set_listener_address("127.0.0.1");
-  router.set_port(0);
-  router.set_ssl_acceptor(acceptor());
   router.set_error_handler(|_| Response::success("before"));
 
-  let first = router.bind().await.unwrap();
+  let first = bind(&mut router).await;
 
   router.mount("/", |_| Response::success("after"));
 
@@ -1002,29 +1009,21 @@ async fn binding_captures_routes_but_preserves_shared_module_registration() {
   assert_ne!(first.local_addr().unwrap(), second.local_addr().unwrap());
   router.attach(Observer(events.clone()));
   drop(router);
-  serve_bound_requests(
-    first,
-    |address| {
-      request(
-        address,
-        "/",
-        b"20 text/gemini; charset=utf-8; lang=en\r\nbefore\n",
-      );
-    },
-    std::future::pending(),
-  )
+  serve_bound_requests(first, |address| {
+    request(
+      address,
+      "/",
+      b"20 text/gemini; charset=utf-8; lang=en\r\nbefore\n",
+    );
+  })
   .await;
-  serve_bound_requests(
-    second,
-    |address| {
-      request(
-        address,
-        "/",
-        b"20 text/gemini; charset=utf-8; lang=en\r\nafter\n",
-      );
-    },
-    std::future::pending(),
-  )
+  serve_bound_requests(second, |address| {
+    request(
+      address,
+      "/",
+      b"20 text/gemini; charset=utf-8; lang=en\r\nafter\n",
+    );
+  })
   .await;
   assert_eq!(
     *events.lock().unwrap(),
@@ -1083,59 +1082,55 @@ async fn default_acceptor_identifies_clients_and_enforces_modern_tls() {
 
   let bound = router.bind().await.unwrap();
 
-  serve_bound_requests(
-    bound,
-    |address| {
-      let client = acceptor();
-      let certificate = client.context().certificate().unwrap();
+  serve_bound_requests(bound, |address| {
+    let client = acceptor();
+    let certificate = client.context().certificate().unwrap();
+    let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
+
+    connector.set_verify(SslVerifyMode::NONE);
+    connector.set_certificate(certificate).unwrap();
+    connector
+      .set_private_key(client.context().private_key().unwrap())
+      .unwrap();
+
+    let connection = connector
+      .build()
+      .connect("localhost", connect_tcp(address))
+      .unwrap();
+    let mut expected = b"20 application/pkix-cert\r\n".to_vec();
+
+    expected.extend(certificate.to_der().unwrap());
+    exchange(connection, &[b"gemini://localhost/identity\r\n"], &expected);
+    request(address, "/identity", b"60 Identify yourself\r\n");
+
+    for (version, cipher, accepted) in [
+      (SslVersion::TLS1_2, "ECDHE-ECDSA-AES128-GCM-SHA256", true),
+      (SslVersion::TLS1_3, "DEFAULT", true),
+      (SslVersion::TLS1_2, "ECDHE-ECDSA-AES128-SHA", false),
+      (SslVersion::TLS1_1, "ALL:@SECLEVEL=0", false),
+      (SslVersion::TLS1, "ALL:@SECLEVEL=0", false),
+    ] {
       let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
 
       connector.set_verify(SslVerifyMode::NONE);
-      connector.set_certificate(certificate).unwrap();
-      connector
-        .set_private_key(client.context().private_key().unwrap())
-        .unwrap();
+      connector.set_min_proto_version(Some(version)).unwrap();
+      connector.set_max_proto_version(Some(version)).unwrap();
+      connector.set_cipher_list(cipher).unwrap();
 
-      let connection = connector
-        .build()
-        .connect("localhost", connect_tcp(address))
-        .unwrap();
-      let mut expected = b"20 application/pkix-cert\r\n".to_vec();
+      let connection =
+        connector.build().connect("localhost", connect_tcp(address));
 
-      expected.extend(certificate.to_der().unwrap());
-      exchange(connection, &[b"gemini://localhost/identity\r\n"], &expected);
-      request(address, "/identity", b"60 Identify yourself\r\n");
-
-      for (version, cipher, accepted) in [
-        (SslVersion::TLS1_2, "ECDHE-ECDSA-AES128-GCM-SHA256", true),
-        (SslVersion::TLS1_3, "DEFAULT", true),
-        (SslVersion::TLS1_2, "ECDHE-ECDSA-AES128-SHA", false),
-        (SslVersion::TLS1_1, "ALL:@SECLEVEL=0", false),
-        (SslVersion::TLS1, "ALL:@SECLEVEL=0", false),
-      ] {
-        let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
-
-        connector.set_verify(SslVerifyMode::NONE);
-        connector.set_min_proto_version(Some(version)).unwrap();
-        connector.set_max_proto_version(Some(version)).unwrap();
-        connector.set_cipher_list(cipher).unwrap();
-
-        let connection =
-          connector.build().connect("localhost", connect_tcp(address));
-
-        if accepted {
-          exchange(
-            connection.unwrap(),
-            &[b"gemini://localhost/\r\n"],
-            b"20 text/gemini; charset=utf-8; lang=en\r\nready\n",
-          );
-        } else {
-          assert!(connection.is_err());
-        }
+      if accepted {
+        exchange(
+          connection.unwrap(),
+          &[b"gemini://localhost/\r\n"],
+          b"20 text/gemini; charset=utf-8; lang=en\r\nready\n",
+        );
+      } else {
+        assert!(connection.is_err());
       }
-    },
-    std::future::pending(),
-  )
+    }
+  })
   .await;
 }
 

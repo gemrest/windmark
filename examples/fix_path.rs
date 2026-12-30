@@ -9,7 +9,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .set_certificate_file("windmark_public.pem")
     .add_options(&[
       RouterOption::RemoveExtraTrailingSlash,
-      RouterOption::AddMissingTrailingSlash,
       RouterOption::AllowCaseInsensitiveLookup,
     ])
     .mount("/close", |_| {

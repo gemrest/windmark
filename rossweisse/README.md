@@ -2,7 +2,12 @@
 
 Rossweisse lets you define [Windmark](https://github.com/gemrest/windmark)
 routes as associated functions on a struct. `#[route]` uses the function name
-as the path. `#[route(index)]` maps the function to `/`.
+as the path. For example, `fn r#type` serves `/type`. `#[route(index)]` maps
+the function to `/`.
+
+Use `#[route]` or `#[rossweisse::route]`. If you import `route` as `page`,
+put `#[rossweisse::router(route = page)]` on the `impl` block. Otherwise,
+the router skips methods marked `#[page]`.
 
 ```rust
 use rossweisse::route;

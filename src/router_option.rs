@@ -1,8 +1,8 @@
 /// These options configure the `Router`.
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub enum RouterOption {
-  /// If enabled, removes a trailing slash from the request URL path if a route
-  /// exists for the path without the slash (e.g., `/foo/` becomes `/foo`).
+  /// If the path has no match, retry once without any trailing slashes.
+  /// For example, `/foo//` retries as `/foo`. The root path `/` stays intact.
   RemoveExtraTrailingSlash,
   /// If enabled, adds a trailing slash to the request URL path if a route
   /// exists for the path with the slash (e.g., `/foo` becomes `/foo/`).
