@@ -742,14 +742,35 @@ async fn connection_admission_caps_active_handlers() {
 }
 
 #[test]
-fn default_shutdown_needs_no_timer_driver() {
+fn shutdown_needs_no_timer_when_the_drain_is_empty_or_disabled() {
   let runtime = tokio::runtime::Builder::new_current_thread()
     .enable_io()
     .build()
     .unwrap();
-  let server = runtime.block_on(bind(&mut Router::new()));
+  let mut router = Router::new();
+  let mut limits = windmark::router::ConnectionLimits::default();
 
-  runtime.block_on(server.run_until(std::future::ready(())));
+  limits.drain_timeout = Duration::from_secs(1);
+
+  router.set_connection_limits(limits);
+
+  let empty = runtime.block_on(bind(&mut router));
+
+  runtime.block_on(empty.run_until(std::future::ready(())));
+
+  let server = runtime.block_on(bind(&mut Router::new()));
+  let address = server.local_addr().unwrap();
+  let (connected, shutdown) = tokio::sync::oneshot::channel();
+  let client = runtime.spawn_blocking(move || {
+    let connection = connect(address);
+
+    connected.send(()).unwrap();
+
+    connection
+  });
+
+  runtime.block_on(server.run_until(async { shutdown.await.unwrap() }));
+  drop(runtime.block_on(client).unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
