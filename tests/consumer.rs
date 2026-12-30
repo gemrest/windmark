@@ -23,6 +23,7 @@ fn consumer_api_matches_expected_behavior() {
       "requires a struct with named fields or a unit struct",
     ),
     ("invalid_router_syntax", "expected `=`"),
+    ("invalid_router_impl_argument", "expected `route`"),
     ("invalid_route_syntax", "expected identifier"),
     ("visibility", ""),
     ("visibility_private", "struct `Capsule` is private"),
