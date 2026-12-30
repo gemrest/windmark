@@ -23,6 +23,10 @@ use syn::{parse::Parser, punctuated::Punctuated, Error, Item, Meta, Token};
 /// and the `new`, `_new`, `run`, and `router` methods are reserved for
 /// generated code.
 ///
+/// If you import `route` as `page`, put `#[rossweisse::router(route = page)]`
+/// on the `impl` block. You can still use `#[route]` and
+/// `#[rossweisse::route]`.
+///
 /// # Examples
 ///
 /// ```rust
@@ -48,7 +52,7 @@ pub fn router(arguments: TokenStream, item: TokenStream) -> TokenStream {
     .and_then(|item| {
       match item {
         Item::Struct(item) => router_struct::expand(arguments, item),
-        Item::Impl(item) => router_implementation::expand(&item),
+        Item::Impl(item) => router_implementation::expand(arguments, &item),
         item =>
           Err(Error::new_spanned(
             item,
@@ -61,21 +65,24 @@ pub fn router(arguments: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Mark a method of a router implementation as a route to mount.
 ///
-/// Within a router implementation, `#[route(index)]` mounts the method at `/`
-/// without changing its name.
+/// `#[route]` uses the method name as the path, so `fn r#type` serves `/type`.
+/// `#[route(index)]` mounts the method at `/` without changing its name.
+///
+/// Declare an imported alias on the [`router`](macro@router) attribute.
+/// Otherwise, the router skips methods marked with the alias.
 ///
 /// # Examples
 ///
 /// ```rust
-/// use rossweisse::route;
+/// use rossweisse::route as page;
 /// use windmark::response::Response;
 ///
 /// # #[rossweisse::router]
 /// # struct Router;
 /// #
-/// #[rossweisse::router]
+/// #[rossweisse::router(route = page)]
 /// impl Router {
-///   #[route]
+///   #[page]
 ///   pub fn index(_context: windmark::context::RouteContext) -> Response {
 ///     Response::success("Hello, World!")
 ///   }

@@ -95,7 +95,10 @@ pub fn expand(
       impl #implementation_generics #name #type_generics #where_clause {
         fn _new() -> Self { #initialization }
 
-        pub async fn run(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        pub async fn run(&mut self) -> ::std::result::Result<
+          (),
+          ::std::boxed::Box<dyn ::std::error::Error>,
+        > {
           self.router.run().await
         }
 

@@ -1,7 +1,27 @@
 use proc_macro::TokenStream;
 use quote::quote;
+use syn::{ext::IdentExt, parse::Parser, Ident, Token};
 
-pub fn expand(item: &syn::ItemImpl) -> syn::Result<TokenStream> {
+syn::custom_keyword!(route);
+
+fn route_alias(
+  input: syn::parse::ParseStream<'_>,
+) -> syn::Result<Option<Ident>> {
+  if input.is_empty() {
+    return Ok(None);
+  }
+
+  input.parse::<route>()?;
+  input.parse::<Token![=]>()?;
+
+  input.parse().map(Some)
+}
+
+pub fn expand(
+  arguments: TokenStream,
+  item: &syn::ItemImpl,
+) -> syn::Result<TokenStream> {
+  let alias = route_alias.parse(arguments)?;
   let mut mounts = Vec::new();
 
   for member in &item.items {
@@ -21,11 +41,16 @@ pub fn expand(item: &syn::ItemImpl) -> syn::Result<TokenStream> {
     }
 
     let Some(route_attribute) = method.attrs.iter().find(|attribute| {
-      attribute
-        .path()
+      let path = attribute.path();
+
+      path
         .segments
         .last()
-        .is_some_and(|segment| segment.ident == "route")
+        .is_some_and(|segment| segment.ident.unraw() == "route")
+        || path
+          .get_ident()
+          .zip(alias.as_ref())
+          .is_some_and(|(name, alias)| name.unraw() == alias.unraw())
     }) else {
       continue;
     };
@@ -37,7 +62,7 @@ pub fn expand(item: &syn::ItemImpl) -> syn::Result<TokenStream> {
     let path = if is_index {
       "/".to_owned()
     } else {
-      format!("/{name}")
+      format!("/{}", name.unraw())
     };
     let conditions = crate::conditional_attributes(&method.attrs);
 

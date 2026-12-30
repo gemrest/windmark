@@ -1,4 +1,5 @@
 use rossweisse::route;
+use std::io::Result;
 
 #[rossweisse::router]
 struct Capsule;
@@ -13,4 +14,8 @@ impl Capsule {
   }
 }
 
-fn main() { let _ = Capsule::index; }
+fn main() -> Result<()> {
+  let _ = Capsule::index;
+
+  Ok(())
+}
