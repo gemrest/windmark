@@ -163,6 +163,7 @@ fn literal_colons_and_escaped_braces_mount_as_static_text() {
   router.mount("/Literal/{{Braces}}/{Name}.GMI", |_| {
     Response::success("braces")
   });
+  router.mount("/{{{Name}}}.GMI", |_| Response::success("wrapped"));
   router.add_options(&[AllowCaseInsensitiveLookup]);
 
   let matched = router
@@ -173,6 +174,26 @@ fn literal_colons_and_escaped_braces_mount_as_static_text() {
 
   assert!(router.request_handler.routes.resolve("/TIME/12:30").is_ok());
   assert_eq!(matched.parameters.get("Name"), Some("ÄLICE"));
+
+  let wrapped = router
+    .request_handler
+    .routes
+    .resolve("/%7BValue%7D.gmi")
+    .unwrap();
+
+  assert_eq!(wrapped.parameters.get("Name"), Some("Value"));
+}
+
+#[test]
+fn case_folding_preserves_parameter_names_with_escaped_closing_braces() {
+  let mut router = Router::new();
+
+  router.mount("/{Foo}}Bar}.GMI", |_| Response::success("file"));
+  router.add_options(&[AllowCaseInsensitiveLookup]);
+
+  let matched = router.request_handler.routes.resolve("/Value.gmi").unwrap();
+
+  assert_eq!(matched.parameters.get("Foo}Bar"), Some("Value"));
 }
 
 #[test]

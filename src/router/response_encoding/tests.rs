@@ -33,6 +33,12 @@ fn status_lines_combine_response_metadata_with_router_defaults() {
       "20 text/gemini; charset=UTF-8; lang=en",
     ),
     (
+      Response::success("hi")
+        .with_mime("text/gemini; charset=\"utf-8\"; lang=fr")
+        .clone(),
+      "20 text/gemini; charset=utf-8; lang=fr",
+    ),
+    (
       Response::success("hi").with_languages(["en", "fr"]).clone(),
       "20 text/gemini; charset=utf-8; lang=\"en,fr\"",
     ),
@@ -275,6 +281,7 @@ fn response_metadata_resolves_overrides_and_rejects_invalid_parameters() {
   assert!(!default_status_line(&response).unwrap().contains("lang="));
 
   for media_type in [
+    "text/",
     "text/*",
     "*/*",
     "text/gemini; lang=bogus_tag",
