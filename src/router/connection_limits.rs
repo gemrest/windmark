@@ -6,6 +6,7 @@ use std::{future::Future, io, num::NonZeroUsize, time::Duration};
 /// timeout cancels active connections immediately when shutdown is requested.
 /// Cancellation drops unfinished handler futures; it cannot undo their effects
 /// or interrupt synchronous code that blocks a runtime worker.
+/// Stage timeouts and a non-zero drain timeout require Tokio's time driver.
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
 pub struct ConnectionLimits {

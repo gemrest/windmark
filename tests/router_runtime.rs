@@ -741,6 +741,17 @@ async fn connection_admission_caps_active_handlers() {
   }
 }
 
+#[test]
+fn default_shutdown_needs_no_timer_driver() {
+  let runtime = tokio::runtime::Builder::new_current_thread()
+    .enable_io()
+    .build()
+    .unwrap();
+  let server = runtime.block_on(bind(&mut Router::new()));
+
+  runtime.block_on(server.run_until(std::future::ready(())));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_drains_completed_handlers_and_cancels_unfinished_handlers() {
   use std::sync::atomic::{AtomicBool, Ordering};
